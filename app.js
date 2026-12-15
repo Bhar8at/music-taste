@@ -120,7 +120,7 @@ const songGenres = (t, n = 3) => {
 const genreSource = t => (S.songTags[t.id]?.g.length ? S.songTags[t.id].src : "artist");
 
 // ---------------- State & loading ----------------
-const S = { top: {}, tags: jget("mb_tags", {}), songTags: jget("song_tags2", {}), range: "medium_term", focus: null };
+const S = { top: {}, tags: jget("mb_tags", {}), songTags: jget("song_tags3", {}), range: "medium_term", focus: null };
 
 function progress(frac, text) {
   $("progress").hidden = frac === null;
@@ -191,9 +191,9 @@ function pickSongGenres(tag) {
   const songOnly = Object.keys(score).length;
   add(tag?.release_group, 1);
   const ranked = Object.keys(score).sort((a, b) => score[b] - score[a]);
-  // Drop one-off tags: keep those at least a third as strong as the top tag (and at least 2 points).
+  // Drop one-off tags: keep those at least a third as strong as the top tag (one-count tags only when nothing stronger exists).
   const top = score[ranked[0]] || 0;
-  const g = ranked.filter(x => score[x] >= Math.max(2, top / 3)).slice(0, 6);
+  const g = ranked.filter(x => score[x] >= Math.max(1, top / 3)).slice(0, 6);
   return { g, src: songOnly ? "song" : g.length ? "album" : "none" };
 }
 let songQueue = [], songBusy = false;
@@ -208,7 +208,7 @@ async function enrichSongs(tracks) {
     const meta = await lbTags(pending.map(p => p.mbid));
     for (const p of pending) S.songTags[p.id] = pickSongGenres(meta[p.mbid]?.tag);
     pending = [];
-    jset("song_tags2", S.songTags); draw();
+    jset("song_tags3", S.songTags); draw();
   };
   while (songQueue.length) {
     const t = songQueue.shift();
