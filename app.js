@@ -212,11 +212,11 @@ async function enrichSongs(tracks) {
   };
   while (songQueue.length) {
     const t = songQueue.shift();
-    const [mbid] = await Promise.all([mbRecording(t), sleep(1100)]);
+    const [mbid] = await Promise.all([mbRecording(t), sleep(1600)]); // slower than 1/s: MusicBrainz 503s a lot at exactly 1/s
     if (mbid) pending.push({ id: t.id, mbid }); else S.songTags[t.id] = { g: [], src: "none" };
     done++;
     progress(done / (done + songQueue.length), `Tagging songs one by one: ${done} of ${done + songQueue.length} (first time only)`);
-    if (pending.length >= 20 || !songQueue.length) await flush();
+    if (pending.length >= 10 || !songQueue.length) await flush();
   }
   await flush();
   songBusy = false;
