@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Music Taste</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>My Music Taste</h1>
+  <div class="head-right">
+    <span id="who" class="muted"></span>
+    <button class="btn ghost small" id="settingsBtn" hidden>Settings</button>
+    <button class="btn ghost small" id="logout" hidden>Log out</button>
+  </div>
+</header>
+
+<main>
+  <section id="login" class="card narrow" hidden>
+    <h2>Log in with Spotify</h2>
+    <p class="muted">This page only reads your listening data. It runs on your computer and talks directly to Spotify, MusicBrainz (genres) and Deezer (artist popularity).</p>
+    <p id="loginErr" class="err"></p>
+    <button class="btn" id="loginBtn">Log in with Spotify</button>
+  </section>
+
+  <section id="settings" class="card narrow" hidden>
+    <h2>Settings</h2>
+    <label for="lfmKey">Last.fm API key (optional)</label>
+    <p class="muted">Adds mood tags and better genre coverage. Get a free key at last.fm/api/account/create.</p>
+    <input id="lfmKey" placeholder="Paste Last.fm API key" autocomplete="off">
+    <div class="row">
+      <button class="btn" id="saveSettings">Save</button>
+      <button class="btn ghost" id="clearCache">Clear genre &amp; popularity cache</button>
+      <button class="btn ghost" id="closeSettings">Close</button>
+    </div>
+  </section>
+
+  <section id="app" hidden>
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-view="overview">Genres &amp; moods</button>
+      <button class="tab" data-view="map">Genre map</button>
+      <button class="tab" data-view="shift">Taste shift</button>
+      <button class="tab" data-view="era">Era &amp; variety</button>
+      <button class="tab" data-view="habits">Habits</button>
+      <button class="tab" data-view="niche">Mainstream vs niche</button>
+      <button class="tab" data-view="lists">Top lists</button>
+    </nav>
+    <div class="filters" id="rangeRow">
+      <span class="muted">Time range</span>
+      <div class="seg" id="range">
+        <button data-r="short_term">Last 4 weeks</button>
+        <button data-r="medium_term" class="on">Last 6 months</button>
+        <button data-r="long_term">Last year</button>
+      </div>
+    </div>
+    <div id="progress" class="progress" hidden><div class="bar"><span id="progBar"></span></div><span id="progText" class="muted"></span></div>
+    <div id="view"></div>
+  </section>
+</main>
+
+<div id="tip" class="tip" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<script src="app.js"></script>
+</body>
+</html>
