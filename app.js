@@ -10,8 +10,8 @@ const REDIRECT_URI = location.origin + location.pathname.replace(/index\.html$/,
 const SCOPES = "user-top-read";
 const RANGES = ["short_term", "medium_term", "long_term"];
 // Muted "ink" colours for the biggest genres; everything else is pencil grey.
-const INKS = ["#2f4b7c", "#a04a2f", "#4c7a46", "#a8801f", "#76507d", "#2c7472", "#8a6a45"];
-const PENCIL = "#9b9180";
+const INKS = ["#1ed760", "#509bf5", "#f573a0", "#ffc862", "#af8cff", "#2dd4bf", "#ff8a4c"];
+const PENCIL = "#5e5e5e";
 
 const $ = id => document.getElementById(id);
 const store = localStorage;
@@ -433,10 +433,30 @@ function fillDescription(g) {
   if (g in descCache) put(descCache[g]); else genreDescription(g).then(put);
 }
 
+const ART = {};
+async function artFor(t) {
+  const imgs = t.album?.images;
+  if (imgs?.length) return imgs[0].url;
+  if (t.id in ART) return ART[t.id];
+  let url = null;
+  if (!t.id.startsWith("h:")) {
+    try { const full = await sp(`/tracks/${t.id}`); url = full.album?.images?.[0]?.url || null; if (full.album) t.album = full.album; } catch {}
+    if (!url) try { const o = await (await fetch("https://open.spotify.com/oembed?url=" + encodeURIComponent("https://open.spotify.com/track/" + t.id))).json(); url = o.thumbnail_url || null; } catch {}
+  }
+  return ART[t.id] = url;
+}
+async function fillArt(t) {
+  const url = await artFor(t), img = $("artImg");
+  if (!img) return;
+  if (!url) { img.closest(".art").remove(); $("card").classList.remove("has-art"); return; }
+  img.onload = () => img.classList.add("ok");
+  img.src = url;
+}
 function showCard(d) {
   const card = $("card"), G = S.graph;
   if (!G || !G.nodes.length) { card.hidden = true; return; }
   card.hidden = false;
+  card.classList.remove("has-art");
   if (!d) {
     const top = G.hubs.slice(0, 5);
     card.innerHTML = top.length
@@ -447,8 +467,10 @@ function showCard(d) {
     card.innerHTML = `<h2>${esc(d.name)}</h2><p class="desc" id="gdesc"><span class="meta">Looking up what this genre is…</span></p><p class="meta">${songs.length} of your top songs · ${Math.round(d.weight / G.totalW * 100)}% of your listening</p><ol>${songs.slice(0, 8).map(s => `<li><a href="${esc(s.t.external_urls.spotify)}" target="_blank" rel="noopener">${esc(s.label)}</a> · ${esc(s.t.artists[0].name)}</li>`).join("")}</ol>${songs.length > 8 ? `<p class="meta">+${songs.length - 8} more</p>` : ""}`;
     fillDescription(d.name);
   } else {
-    const t = d.t;
-    card.innerHTML = `<h2>${esc(t.name)}</h2><p class="meta">${esc(t.artists.map(a => a.name).join(", "))} · ${t.plays ? `${t.plays} plays (${t.minutes} min)` : `#${d.rank} in your top songs`}</p><p class="meta">${d.genres.length ? "Genres: " + esc(d.genres.join(", ")) : "No genre tags found for this artist."}</p><a href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">Open in Spotify</a>`;
+    const t = d.t, artists = t.artists.map(a => a.name).join(", ");
+    card.classList.add("has-art");
+    card.innerHTML = `<div class="art"><img alt="Cover of ${esc(t.album?.name || t.name)}" id="artImg"></div><div class="body"><h2>${esc(t.name)}</h2><p class="meta">${esc(artists)}${t.album?.name ? " · " + esc(t.album.name) : ""}</p><p class="meta">${t.plays ? `${t.plays} plays · ${t.minutes} min listened` : `#${d.rank} in your top songs`}</p>${d.genres.length ? `<div class="tags">${d.genres.map(g => `<span>${esc(g)}</span>`).join("")}</div>` : `<p class="meta">No genre tags found for this artist.</p>`}<a class="play" href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">▶ Play on Spotify</a></div>`;
+    fillArt(t);
   }
 }
 
