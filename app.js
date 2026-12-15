@@ -123,19 +123,80 @@ async function loadAll() {
   progress(0.05, "Loading your top songs…");
   await Promise.all(RANGES.map(r => topTracks(r).then(v => S.top[r] = v)));
   draw();
-  const seen = new Map();
-  // Current range first, so its graph fills in soonest.
-  for (const r of [S.range, ...RANGES.filter(x => x !== S.range)])
-    S.top[r].forEach(t => seen.set(t.artists[0].id, t.artists[0].name));
-  const todo = [...seen].filter(([id]) => !(id in S.tags));
-  for (let i = 0; i < todo.length; i++) {
-    const [id, name] = todo[i];
-    const [tags] = await Promise.all([mbLookup(name), sleep(1100)]); // MusicBrainz allows about 1 request a second
-    S.tags[id] = tags;
-    progress((i + 1) / todo.length, `Finding genres: ${i + 1} of ${todo.length} artists (first visit only)`);
-    if ((i + 1) % 10 === 0 || i === todo.length - 1) { jset("mb_tags", S.tags); draw(); }
+  // Current view first, so its graph fills in soonest.
+  const order = [S.range, ...RANGES.filter(x => x !== S.range), "history"];
+  await enrich(order.flatMap(r => (S.top[r] || []).map(t => t.artists[0])));
+}
+
+// Look up genres for artists we haven't seen, one at a time (MusicBrainz allows about 1 request a second).
+let enrichQueue = [], enriching = false;
+async function enrich(artists) {
+  const seen = new Set(enrichQueue.map(a => a.id));
+  for (const a of artists) if (!(a.id in S.tags) && !seen.has(a.id)) { enrichQueue.push(a); seen.add(a.id); }
+  if (enriching) return;
+  enriching = true;
+  let done = 0;
+  while (enrichQueue.length) {
+    const a = enrichQueue.shift();
+    const [tags] = await Promise.all([mbLookup(a.name), sleep(1100)]);
+    S.tags[a.id] = tags; done++;
+    progress(done / (done + enrichQueue.length), `Finding genres: ${done} of ${done + enrichQueue.length} artists (first time only)`);
+    if (done % 10 === 0 || !enrichQueue.length) { jset("mb_tags", S.tags); draw(); }
   }
+  enriching = false;
   progress(null);
+}
+
+// ---------------- Full listening history (Spotify data export) ----------------
+// Works with both "Extended streaming history" (Streaming_History_Audio_*.json) and
+// the yearly account data (StreamingHistory_music_*.json). A play counts from 30 seconds, like Spotify's own stream count.
+async function readHistoryFiles(files) {
+  const jsons = [];
+  for (const f of files) {
+    if (/\.zip$/i.test(f.name)) {
+      const zip = await JSZip.loadAsync(f);
+      for (const [path, entry] of Object.entries(zip.files))
+        if (/Streaming_?History.*\.json$/i.test(path) && !/video/i.test(path)) jsons.push(await entry.async("string"));
+    } else jsons.push(await f.text());
+  }
+  const agg = new Map();
+  let plays = 0, from = null, to = null;
+  for (const text of jsons) {
+    let rows; try { rows = JSON.parse(text); } catch { continue; }
+    if (!Array.isArray(rows)) continue;
+    for (const r of rows) {
+      const name = r.master_metadata_track_name ?? r.trackName, artist = r.master_metadata_album_artist_name ?? r.artistName;
+      const ms = r.ms_played ?? r.msPlayed ?? 0, when = r.ts ?? r.endTime;
+      if (!name || !artist || ms < 30000) continue;
+      const uri = r.spotify_track_uri || "";
+      const key = uri || (artist + "|" + name).toLowerCase();
+      const e = agg.get(key) || { uri, name, artist, plays: 0, ms: 0 };
+      e.plays++; e.ms += ms; agg.set(key, e); plays++;
+      if (when) { if (!from || when < from) from = when; if (!to || when > to) to = when; }
+    }
+  }
+  if (!agg.size) throw new Error("No song plays found. Pick the JSON files (or the zip) from your Spotify data export.");
+  const all = [...agg.values()].sort((a, b) => b.plays - a.plays);
+  const keep = all.slice(0, 400).map(e => ({ u: e.uri, n: e.name, a: e.artist, p: e.plays, m: e.ms }));
+  jset("history_tracks", keep);
+  jset("history_meta", { plays, songs: all.length, from, to });
+  return keep;
+}
+function historyToTracks(keep) {
+  return (keep || []).map(e => {
+    const tid = e.u.startsWith("spotify:track:") ? e.u.split(":")[2] : null;
+    return {
+      id: tid || "h:" + (e.a + "|" + e.n).toLowerCase(), name: e.n, plays: e.p, minutes: Math.round(e.m / 60000),
+      artists: [{ id: "a:" + e.a.toLowerCase(), name: e.a }],
+      external_urls: { spotify: tid ? "https://open.spotify.com/track/" + tid : "https://open.spotify.com/search/" + encodeURIComponent(e.n + " " + e.a) },
+    };
+  }).slice(0, 150);
+}
+function loadSavedHistory() {
+  const keep = jget("history_tracks", null);
+  if (!keep) return;
+  S.top.history = historyToTracks(keep);
+  $("histBtn").hidden = false;
 }
 
 // ---------------- Graph settings (like Obsidian's graph view) ----------------
@@ -157,10 +218,11 @@ let sim, posCache = new Map(), V = null;
 function buildGraph(range) {
   const tracks = S.top[range] || [];
   const n = tracks.length || 1;
+  const maxPlays = Math.max(1, ...tracks.map(t => t.plays || 0));
   const count = {}, weight = {};
   let songs = tracks.map((t, i) => {
     const g = genresOf(t.artists[0].id);
-    const w = (n - i) / n;
+    const w = t.plays ? Math.sqrt(t.plays / maxPlays) : (n - i) / n; // real play counts when we have them
     g.forEach(x => { count[x] = (count[x] || 0) + 1; weight[x] = (weight[x] || 0) + w; });
     return { id: "s:" + t.id, type: "song", t, label: shortTitle(t.name), rank: i + 1, w, genres: g };
   });
@@ -378,7 +440,7 @@ function showCard(d) {
   if (!d) {
     const top = G.hubs.slice(0, 5);
     card.innerHTML = top.length
-      ? `<h2>Mostly ${esc(top[0])}</h2><p class="meta">Your biggest genres, weighted by how high songs sit in your top list:</p><ol>${top.map(g => `<li><span style="color:${G.colour[g] || "inherit"}">●</span> ${esc(g)} · ${Math.round(G.weight[g] / G.totalW * 100)}%</li>`).join("")}</ol>`
+      ? `<h2>Mostly ${esc(top[0])}</h2><p class="meta">Your biggest genres, weighted by ${S.range === "history" ? "how often you played each song" : "how high songs sit in your top list"}:</p><ol>${top.map(g => `<li><span style="color:${G.colour[g] || "inherit"}">●</span> ${esc(g)} · ${Math.round(G.weight[g] / G.totalW * 100)}%</li>`).join("")}</ol>`
       : `<h2>Finding genres…</h2><p class="meta">Songs are linking up to their genres as they're found.</p>`;
   } else if (d.type === "genre") {
     const songs = G.nodes.filter(s => s.type === "song" && s.genres.includes(d.name)).sort((a, b) => a.rank - b.rank);
@@ -386,7 +448,7 @@ function showCard(d) {
     fillDescription(d.name);
   } else {
     const t = d.t;
-    card.innerHTML = `<h2>${esc(t.name)}</h2><p class="meta">${esc(t.artists.map(a => a.name).join(", "))} · #${d.rank} in your top songs</p><p class="meta">${d.genres.length ? "Genres: " + esc(d.genres.join(", ")) : "No genre tags found for this artist."}</p><a href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">Open in Spotify</a>`;
+    card.innerHTML = `<h2>${esc(t.name)}</h2><p class="meta">${esc(t.artists.map(a => a.name).join(", "))} · ${t.plays ? `${t.plays} plays (${t.minutes} min)` : `#${d.rank} in your top songs`}</p><p class="meta">${d.genres.length ? "Genres: " + esc(d.genres.join(", ")) : "No genre tags found for this artist."}</p><a href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">Open in Spotify</a>`;
   }
 }
 
@@ -452,6 +514,21 @@ function setupJump() {
 // ---------------- Wiring ----------------
 $("loginBtn").onclick = login;
 $("logout").onclick = logout;
+$("histFile").onchange = async e => {
+  const files = [...e.target.files]; if (!files.length) return;
+  progress(0.3, "Reading your listening history…");
+  try {
+    const keep = await readHistoryFiles(files);
+    S.top.history = historyToTracks(keep);
+    const m = jget("history_meta", {});
+    $("histBtn").hidden = false;
+    $("histBtn").click();
+    progress(null);
+    $("sub").textContent = `${m.plays.toLocaleString()} plays of ${m.songs.toLocaleString()} songs${m.from ? `, ${m.from.slice(0, 4)}–${m.to.slice(0, 4)}` : ""}. Showing your 150 most played.`;
+    enrich(S.top.history.map(t => t.artists[0]));
+  } catch (err) { progress(null); $("sub").textContent = err.message; }
+  e.target.value = "";
+};
 $("gear").onclick = () => { const p = $("panel"); p.hidden = !p.hidden; $("gear").setAttribute("aria-expanded", String(!p.hidden)); };
 $("range").onclick = e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -468,6 +545,7 @@ addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout((
   $("stage").hidden = $("controls").hidden = !loggedIn;
   if (!loggedIn) return;
   buildSettings();
+  loadSavedHistory();
   setupJump();
   try { await loadAll(); }
   catch (e) { progress(null); $("sub").textContent = e.message; }

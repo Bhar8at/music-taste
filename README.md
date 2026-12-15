@@ -13,3 +13,7 @@ Live at https://bhar8at.github.io/music-taste/ (or run locally with `start.comma
 ## Using it
 
 Drag nodes, scroll or pinch to zoom (song titles appear when zoomed in), hover to highlight connections, tap a genre to see its songs, tap the background to reset.
+
+## Full listening history
+
+Spotify's API only shows top lists and your last 50 plays. For everything, request your data at spotify.com/account/privacy ("Extended streaming history", up to 30 days; or "Account data", up to 5 days, covering the past year). When the email arrives, download the zip and use **Import history** on the page: you can pick the zip itself or the JSON files inside. It adds an **All time** view sized by real play counts (a play counts from 30 seconds). The data stays in your browser.
