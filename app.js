@@ -334,6 +334,43 @@ function placeLabels() {
   }
 }
 
+// ---------------- Genre descriptions (Wikipedia) ----------------
+const descCache = jget("genre_desc", {});
+const musicish = d => /music|genre|subgenre|style|hip.?hop|rock|rap|song/i.test((d.description || "") + " " + (d.extract || "").slice(0, 200));
+async function wikiSummary(title) {
+  try {
+    const r = await fetch("https://en.wikipedia.org/api/rest_v1/page/summary/" + encodeURIComponent(title.replace(/ /g, "_")) + "?redirect=true");
+    if (!r.ok) return null;
+    const d = await r.json();
+    return d.type === "disambiguation" || !d.extract || /^list of/i.test(d.title) || !musicish(d) ? null : d;
+  } catch { return null; }
+}
+async function wikiSearchTitle(q) {
+  try {
+    const r = await fetch("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&srlimit=1&srsearch=" + encodeURIComponent(q));
+    return (await r.json()).query?.search?.[0]?.title || null;
+  } catch { return null; }
+}
+async function genreDescription(g) {
+  if (g in descCache) return descCache[g];
+  let d = await wikiSummary(g + " music") || await wikiSummary(g);
+  const parts = g.split(" ");
+  if (!d && parts.length === 2) d = await wikiSummary((parts[1] + " " + parts[0]).replace(/\blatino\b/, "latin")); // "trap latino" -> "latin trap"
+  if (!d) { const t = await wikiSearchTitle(g + " music genre"); if (t) d = await wikiSummary(t); }
+  // First two sentences are plenty for the side card.
+  const out = d ? { text: (d.extract.match(/[^.!?]+[.!?]+/g) || [d.extract]).slice(0, 2).join("").trim(), url: d.content_urls?.desktop?.page || "" } : null;
+  descCache[g] = out; jset("genre_desc", descCache);
+  return out;
+}
+function fillDescription(g) {
+  const el = $("gdesc"); if (!el) return;
+  const put = d => {
+    if (!$("gdesc") || S.focus !== "g:" + g) return;
+    $("gdesc").innerHTML = d ? `${esc(d.text)} ${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">Wikipedia</a>` : ""}` : `<span class="meta">No description found for this genre.</span>`;
+  };
+  if (g in descCache) put(descCache[g]); else genreDescription(g).then(put);
+}
+
 function showCard(d) {
   const card = $("card"), G = S.graph;
   if (!G || !G.nodes.length) { card.hidden = true; return; }
@@ -345,7 +382,8 @@ function showCard(d) {
       : `<h2>Finding genres…</h2><p class="meta">Songs are linking up to their genres as they're found.</p>`;
   } else if (d.type === "genre") {
     const songs = G.nodes.filter(s => s.type === "song" && s.genres.includes(d.name)).sort((a, b) => a.rank - b.rank);
-    card.innerHTML = `<h2>${esc(d.name)}</h2><p class="meta">${songs.length} of your top songs · ${Math.round(d.weight / G.totalW * 100)}% of your listening</p><ol>${songs.slice(0, 8).map(s => `<li><a href="${esc(s.t.external_urls.spotify)}" target="_blank" rel="noopener">${esc(s.label)}</a> · ${esc(s.t.artists[0].name)}</li>`).join("")}</ol>${songs.length > 8 ? `<p class="meta">+${songs.length - 8} more</p>` : ""}`;
+    card.innerHTML = `<h2>${esc(d.name)}</h2><p class="desc" id="gdesc"><span class="meta">Looking up what this genre is…</span></p><p class="meta">${songs.length} of your top songs · ${Math.round(d.weight / G.totalW * 100)}% of your listening</p><ol>${songs.slice(0, 8).map(s => `<li><a href="${esc(s.t.external_urls.spotify)}" target="_blank" rel="noopener">${esc(s.label)}</a> · ${esc(s.t.artists[0].name)}</li>`).join("")}</ol>${songs.length > 8 ? `<p class="meta">+${songs.length - 8} more</p>` : ""}`;
+    fillDescription(d.name);
   } else {
     const t = d.t;
     card.innerHTML = `<h2>${esc(t.name)}</h2><p class="meta">${esc(t.artists.map(a => a.name).join(", "))} · #${d.rank} in your top songs</p><p class="meta">${d.genres.length ? "Genres: " + esc(d.genres.join(", ")) : "No genre tags found for this artist."}</p><a href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">Open in Spotify</a>`;
