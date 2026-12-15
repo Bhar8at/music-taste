@@ -20,3 +20,6 @@ Spotify's API only shows top lists and your last 50 plays. For everything, reque
 
 ## Discover
 Focus a genre and the card lists 10 popular songs in it that aren't already in your top lists. They're the songs that show up most across public Deezer playlists named after that genre (at most two per artist), each matched to Spotify for a direct link and cover. Results are cached for two weeks per genre.
+
+## Per-song genres
+Each song is looked up on MusicBrainz (about one a second, first time only), then ListenBrainz gives the genre tags people put on that song and on its album. Song tags count double; weak one-off tags are dropped. Songs with no tags of their own fall back to their artist's genres, and the song card says which source it used.

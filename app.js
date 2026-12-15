@@ -110,9 +110,17 @@ const genresOf = (id, n = 3) => {
   for (const t of (S.tags[id] || [])) if (isGenre(t) && !out.includes(t)) out.push(t);
   return out.slice(0, n);
 };
+// Genres for one song: its own MusicBrainz/ListenBrainz tags (song + its album) when it has any,
+// otherwise the artist's tags as a fallback.
+const songGenres = (t, n = 3) => {
+  const own = S.songTags[t.id];
+  if (own && own.g.length) return own.g.slice(0, n);
+  return genresOf(t.artists[0].id, n);
+};
+const genreSource = t => (S.songTags[t.id]?.g.length ? S.songTags[t.id].src : "artist");
 
 // ---------------- State & loading ----------------
-const S = { top: {}, tags: jget("mb_tags", {}), range: "medium_term", focus: null };
+const S = { top: {}, tags: jget("mb_tags", {}), songTags: jget("song_tags2", {}), range: "medium_term", focus: null };
 
 function progress(frac, text) {
   $("progress").hidden = frac === null;
@@ -126,6 +134,7 @@ async function loadAll() {
   // Current view first, so its graph fills in soonest.
   const order = [S.range, ...RANGES.filter(x => x !== S.range), "history"];
   await enrich(order.flatMap(r => (S.top[r] || []).map(t => t.artists[0])));
+  await enrichSongs(order.flatMap(r => S.top[r] || []));
 }
 
 // Look up genres for artists we haven't seen, one at a time (MusicBrainz allows about 1 request a second).
@@ -144,6 +153,73 @@ async function enrich(artists) {
     if (done % 10 === 0 || !enrichQueue.length) { jset("mb_tags", S.tags); draw(); }
   }
   enriching = false;
+  progress(null);
+}
+
+// ---------------- Per-song genres ----------------
+// 1) Find the song on MusicBrainz (about 1 request a second), preferring the recording on the same album as on Spotify.
+// 2) Ask ListenBrainz for that recording's tags, in batches. It returns tags on the song itself and on its album,
+//    and marks which tags are real genres. Song tags count double; album tags fill in where songs have few.
+const cleanTitle = n => String(n).replace(/\s+-\s+.*$/, "").replace(/\s*[\(\[](feat|ft|with|remaster|live|from|bonus|deluxe|explicit|radio|single|album|mono|stereo|\d{4})[^\)\]]*[\)\]]/gi, "").trim();
+async function mbRecording(t) {
+  const name = cleanTitle(t.name), artist = t.artists[0].name, album = t.album?.name ? norm(t.album.name) : null;
+  const q = `recording:"${name.replace(/["\\]/g, "")}" AND artist:"${artist.replace(/["\\]/g, "")}"`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let res;
+    try { res = await fetch("https://musicbrainz.org/ws/2/recording/?fmt=json&limit=15&query=" + encodeURIComponent(q)); } catch { await sleep(2000); continue; }
+    if (res.status === 503 || res.status === 429) { await sleep(2500); continue; }
+    if (!res.ok) return null;
+    const c = ((await res.json()).recordings || []).filter(r => r.score >= 85 && !r.video && norm(r.title) === norm(name));
+    const rels = r => r.releases || [];
+    const best = (album && c.find(r => rels(r).some(x => norm(x.title) === album)))
+      || c.find(r => rels(r).some(x => x["release-group"]?.["primary-type"] === "Album" && !(x["release-group"]["secondary-types"] || []).length))
+      || c[0];
+    return best ? best.id : null;
+  }
+  return null;
+}
+async function lbTags(mbids) {
+  try {
+    const res = await fetch("https://api.listenbrainz.org/1/metadata/recording/?" + new URLSearchParams({ recording_mbids: mbids.join(","), inc: "tag" }));
+    return res.ok ? await res.json() : {};
+  } catch { return {}; }
+}
+function pickSongGenres(tag) {
+  const score = {};
+  const add = (list, w) => (list || []).forEach(x => { if (!x.genre_mbid || x.count < 1) return; const g = normTag(x.tag); if (isGenre(g)) score[g] = (score[g] || 0) + x.count * w; });
+  add(tag?.recording, 2);
+  const songOnly = Object.keys(score).length;
+  add(tag?.release_group, 1);
+  const ranked = Object.keys(score).sort((a, b) => score[b] - score[a]);
+  // Drop one-off tags: keep those at least a third as strong as the top tag (and at least 2 points).
+  const top = score[ranked[0]] || 0;
+  const g = ranked.filter(x => score[x] >= Math.max(2, top / 3)).slice(0, 6);
+  return { g, src: songOnly ? "song" : g.length ? "album" : "none" };
+}
+let songQueue = [], songBusy = false;
+async function enrichSongs(tracks) {
+  const seen = new Set(songQueue.map(t => t.id));
+  for (const t of tracks) if (!(t.id in S.songTags) && !t.id.startsWith("h:") && !seen.has(t.id)) { songQueue.push(t); seen.add(t.id); }
+  if (songBusy) return;
+  songBusy = true;
+  let done = 0, pending = [];
+  const flush = async () => {
+    if (!pending.length) return;
+    const meta = await lbTags(pending.map(p => p.mbid));
+    for (const p of pending) S.songTags[p.id] = pickSongGenres(meta[p.mbid]?.tag);
+    pending = [];
+    jset("song_tags2", S.songTags); draw();
+  };
+  while (songQueue.length) {
+    const t = songQueue.shift();
+    const [mbid] = await Promise.all([mbRecording(t), sleep(1100)]);
+    if (mbid) pending.push({ id: t.id, mbid }); else S.songTags[t.id] = { g: [], src: "none" };
+    done++;
+    progress(done / (done + songQueue.length), `Tagging songs one by one: ${done} of ${done + songQueue.length} (first time only)`);
+    if (pending.length >= 20 || !songQueue.length) await flush();
+  }
+  await flush();
+  songBusy = false;
   progress(null);
 }
 
@@ -221,10 +297,10 @@ function buildGraph(range) {
   const maxPlays = Math.max(1, ...tracks.map(t => t.plays || 0));
   const count = {}, weight = {};
   let songs = tracks.map((t, i) => {
-    const g = genresOf(t.artists[0].id);
+    const g = songGenres(t);
     const w = t.plays ? Math.sqrt(t.plays / maxPlays) : (n - i) / n; // real play counts when we have them
     g.forEach(x => { count[x] = (count[x] || 0) + 1; weight[x] = (weight[x] || 0) + w; });
-    return { id: "s:" + t.id, type: "song", t, label: shortTitle(t.name), rank: i + 1, w, genres: g, allGenres: genresOf(t.artists[0].id, 6) };
+    return { id: "s:" + t.id, type: "song", t, label: shortTitle(t.name), rank: i + 1, w, genres: g, allGenres: songGenres(t, 6), src: genreSource(t) };
   });
   // Genres shared by at least 2 songs (max 30) become hubs so the graph stays readable.
   const hubs = Object.keys(count).filter(g => count[g] >= 2).sort((a, b) => weight[b] - weight[a]).slice(0, 30);
@@ -552,7 +628,7 @@ function showCard(d) {
   } else {
     const t = d.t, artists = t.artists.map(a => a.name).join(", ");
     card.classList.add("has-art");
-    card.innerHTML = `<div class="art"><img alt="Cover of ${esc(t.album?.name || t.name)}" id="artImg"></div><div class="body"><h2>${esc(t.name)}</h2><p class="meta">${esc(artists)}${t.album?.name ? " · " + esc(t.album.name) : ""}</p><p class="meta">${t.plays ? `${t.plays} plays · ${t.minutes} min listened` : `#${d.rank} in your top songs`}</p>${(d.allGenres || d.genres).length ? `<div class="tags">${d.genres.map(g => `<span>${esc(g)}</span>`).join("")}${(d.allGenres || []).filter(g => !d.genres.includes(g)).map(g => `<span class="minor" title="Not on the map: fewer than 2 of your songs have it">${esc(g)}</span>`).join("")}</div>` : `<p class="meta">No genre tags found for this artist.</p>`}<a class="play" href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">▶ Play in Spotify</a></div>`;
+    card.innerHTML = `<div class="art"><img alt="Cover of ${esc(t.album?.name || t.name)}" id="artImg"></div><div class="body"><h2>${esc(t.name)}</h2><p class="meta">${esc(artists)}${t.album?.name ? " · " + esc(t.album.name) : ""}</p><p class="meta">${t.plays ? `${t.plays} plays · ${t.minutes} min listened` : `#${d.rank} in your top songs`}</p>${(d.allGenres || d.genres).length ? `<div class="tags">${d.genres.map(g => `<span>${esc(g)}</span>`).join("")}${(d.allGenres || []).filter(g => !d.genres.includes(g)).map(g => `<span class="minor" title="Not on the map: fewer than 2 of your songs have it">${esc(g)}</span>`).join("")}</div>` : `<p class="meta">No genre tags found for this artist.</p>`}<p class="meta small">${{ song: "Genres tagged on this song", album: "Genres tagged on this song's album", artist: "No song tags yet, so these are the artist's genres", none: "" }[d.src] || ""}</p><a class="play" href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">▶ Play in Spotify</a></div>`;
     fillArt(t);
   }
 }
@@ -630,7 +706,7 @@ $("histFile").onchange = async e => {
     $("histBtn").click();
     progress(null);
     $("sub").textContent = `${m.plays.toLocaleString()} plays of ${m.songs.toLocaleString()} songs${m.from ? `, ${m.from.slice(0, 4)}–${m.to.slice(0, 4)}` : ""}. Showing your 150 most played.`;
-    enrich(S.top.history.map(t => t.artists[0]));
+    enrich(S.top.history.map(t => t.artists[0])).then(() => enrichSongs(S.top.history));
   } catch (err) { progress(null); $("sub").textContent = err.message; }
   e.target.value = "";
 };
