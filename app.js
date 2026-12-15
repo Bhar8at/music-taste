@@ -120,7 +120,7 @@ const songGenres = (t, n = 3) => {
 const genreSource = t => (S.songTags[t.id]?.g.length ? S.songTags[t.id].src : "artist");
 
 // ---------------- State & loading ----------------
-const S = { top: {}, tags: jget("mb_tags", {}), songTags: jget("song_tags3", {}), range: "medium_term", focus: null };
+const S = { top: {}, tags: jget("mb_tags", {}), songTags: jget("song_tags3", {}), range: "long_term", focus: null };
 
 function progress(frac, text) {
   $("progress").hidden = frac === null;
