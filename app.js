@@ -105,10 +105,10 @@ async function mbLookup(name) {
   }
   return [];
 }
-const genresOf = id => {
+const genresOf = (id, n = 3) => {
   const out = [];
   for (const t of (S.tags[id] || [])) if (isGenre(t) && !out.includes(t)) out.push(t);
-  return out.slice(0, 2);
+  return out.slice(0, n);
 };
 
 // ---------------- State & loading ----------------
@@ -224,7 +224,7 @@ function buildGraph(range) {
     const g = genresOf(t.artists[0].id);
     const w = t.plays ? Math.sqrt(t.plays / maxPlays) : (n - i) / n; // real play counts when we have them
     g.forEach(x => { count[x] = (count[x] || 0) + 1; weight[x] = (weight[x] || 0) + w; });
-    return { id: "s:" + t.id, type: "song", t, label: shortTitle(t.name), rank: i + 1, w, genres: g };
+    return { id: "s:" + t.id, type: "song", t, label: shortTitle(t.name), rank: i + 1, w, genres: g, allGenres: genresOf(t.artists[0].id, 6) };
   });
   // Genres shared by at least 2 songs (max 30) become hubs so the graph stays readable.
   const hubs = Object.keys(count).filter(g => count[g] >= 2).sort((a, b) => weight[b] - weight[a]).slice(0, 30);
@@ -552,7 +552,7 @@ function showCard(d) {
   } else {
     const t = d.t, artists = t.artists.map(a => a.name).join(", ");
     card.classList.add("has-art");
-    card.innerHTML = `<div class="art"><img alt="Cover of ${esc(t.album?.name || t.name)}" id="artImg"></div><div class="body"><h2>${esc(t.name)}</h2><p class="meta">${esc(artists)}${t.album?.name ? " · " + esc(t.album.name) : ""}</p><p class="meta">${t.plays ? `${t.plays} plays · ${t.minutes} min listened` : `#${d.rank} in your top songs`}</p>${d.genres.length ? `<div class="tags">${d.genres.map(g => `<span>${esc(g)}</span>`).join("")}</div>` : `<p class="meta">No genre tags found for this artist.</p>`}<a class="play" href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">▶ Play in Spotify</a></div>`;
+    card.innerHTML = `<div class="art"><img alt="Cover of ${esc(t.album?.name || t.name)}" id="artImg"></div><div class="body"><h2>${esc(t.name)}</h2><p class="meta">${esc(artists)}${t.album?.name ? " · " + esc(t.album.name) : ""}</p><p class="meta">${t.plays ? `${t.plays} plays · ${t.minutes} min listened` : `#${d.rank} in your top songs`}</p>${(d.allGenres || d.genres).length ? `<div class="tags">${d.genres.map(g => `<span>${esc(g)}</span>`).join("")}${(d.allGenres || []).filter(g => !d.genres.includes(g)).map(g => `<span class="minor" title="Not on the map: fewer than 2 of your songs have it">${esc(g)}</span>`).join("")}</div>` : `<p class="meta">No genre tags found for this artist.</p>`}<a class="play" href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">▶ Play in Spotify</a></div>`;
     fillArt(t);
   }
 }
