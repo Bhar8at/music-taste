@@ -433,6 +433,87 @@ function fillDescription(g) {
   if (g in descCache) put(descCache[g]); else genreDescription(g).then(put);
 }
 
+
+// ---- Discover: popular songs in a genre you don't already have ----
+// Deezer has many user and editorial playlists named after each genre. Songs that turn up across
+// several of them are the genre's well-known tracks. Deezer only allows JSONP from the browser.
+function jsonp(url) {
+  return new Promise((res, rej) => {
+    const cb = "dz" + Math.random().toString(36).slice(2), s = document.createElement("script");
+    const done = () => { delete window[cb]; s.remove(); clearTimeout(timer); };
+    const timer = setTimeout(() => { done(); rej(new Error("timeout")); }, 10000);
+    window[cb] = d => { done(); d && d.error ? rej(new Error(d.error.message)) : res(d); };
+    s.onerror = () => { done(); rej(new Error("load")); };
+    s.src = url + (url.includes("?") ? "&" : "?") + "output=jsonp&callback=" + cb;
+    document.head.appendChild(s);
+  });
+}
+const norm = s => String(s).toLowerCase().replace(/\s*[\(\[].*?[\)\]]/g, "").replace(/\s+-\s+.*$/, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const DISC = jget("discover2", {});
+const DISC_N = 10;
+function knownSongs() {
+  const k = new Set();
+  Object.values(S.top).forEach(list => (list || []).forEach(t => k.add(norm(t.name) + "|" + norm(t.artists[0].name))));
+  return k;
+}
+async function discover(genre) {
+  const hit = DISC[genre];
+  if (hit && Date.now() - hit.at < 14 * 864e5) return hit.list;
+  const pl = await jsonp(`https://api.deezer.com/search/playlist?q=${encodeURIComponent(genre)}&limit=12`);
+  const words = norm(genre).split(" ");
+  const lists = (pl.data || []).filter(p => p.nb_tracks >= 12 && words.every(w => norm(p.title).includes(w))).slice(0, 6);
+  if (!lists.length) return [];
+  const score = new Map();
+  for (const p of lists) {
+    const t = await jsonp(`https://api.deezer.com/playlist/${p.id}/tracks?limit=100`).catch(() => ({ data: [] }));
+    const seenHere = new Set();
+    (t.data || []).forEach(x => {
+      const key = norm(x.title_short || x.title) + "|" + norm(x.artist.name);
+      if (seenHere.has(key)) return; seenHere.add(key);
+      const e = score.get(key) || { key, n: x.title_short || x.title, a: x.artist.name, c: 0, r: x.rank || 0, pv: x.preview || "", cover: x.album?.cover_medium || "" };
+      e.c++; score.set(key, e);
+    });
+  }
+  const mine = knownSongs(), perArtist = {}, picks = [];
+  for (const e of [...score.values()].sort((a, b) => b.c - a.c || b.r - a.r)) {
+    if (mine.has(e.key) || (perArtist[e.a] || 0) >= 2) continue;
+    perArtist[e.a] = (perArtist[e.a] || 0) + 1;
+    picks.push(e);
+    if (picks.length >= DISC_N) break;
+  }
+  // Match each pick on Spotify for a direct link and cover.
+  for (const e of picks) {
+    e.url = "https://open.spotify.com/search/" + encodeURIComponent(e.n + " " + e.a);
+    try {
+      const r = await sp(`/search?type=track&limit=1&q=${encodeURIComponent(`track:${e.n} artist:${e.a}`)}`);
+      const t = r.tracks?.items?.[0];
+      if (t && norm(t.artists[0].name) === norm(e.a)) { e.url = t.external_urls.spotify; e.cover = t.album?.images?.at(-2)?.url || t.album?.images?.[0]?.url || e.cover; e.n = t.name; }
+    } catch {}
+    delete e.key; delete e.r;
+  }
+  if (picks.length) { DISC[genre] = { at: Date.now(), list: picks }; jset("discover2", DISC); }
+  return picks;
+}
+const player = new Audio();
+player.addEventListener("ended", () => document.querySelectorAll(".pv.on").forEach(b => { b.classList.remove("on"); b.textContent = "▶"; }));
+async function fillDiscover(genre) {
+  const box = $("disc");
+  if (!box) return;
+  let list;
+  try { list = await discover(genre); } catch { list = null; }
+  if ($("disc") !== box || box.dataset.g !== genre) return;
+  if (!list) { box.innerHTML = `<p class="meta">Couldn't reach the song source. Try again in a moment.</p>`; return; }
+  if (!list.length) { box.innerHTML = `<p class="meta">No playlists found for this genre yet.</p>`; return; }
+  box.innerHTML = `<ol class="disc">${list.map((e, i) => `<li><img src="${esc(e.cover)}" alt="" loading="lazy"><span class="t"><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(shortTitle(e.n))}</a><span class="a">${esc(e.a)}</span></span>${e.pv ? `<button class="pv" data-i="${i}" aria-label="Play a 30 second preview of ${esc(e.n)}">▶</button>` : ""}</li>`).join("")}</ol><p class="meta small">Picked from the songs that show up most across ${esc(genre)} playlists, leaving out ones already in your top lists.</p>`;
+  box.querySelectorAll(".pv").forEach(b => b.onclick = () => {
+    const e = list[+b.dataset.i], playing = b.classList.contains("on");
+    document.querySelectorAll(".pv.on").forEach(x => { x.classList.remove("on"); x.textContent = "▶"; });
+    if (playing) { player.pause(); return; }
+    player.src = e.pv; player.play().catch(() => {});
+    b.classList.add("on"); b.textContent = "❚❚";
+  });
+}
+
 const ART = {};
 async function artFor(t) {
   const imgs = t.album?.images;
@@ -457,6 +538,7 @@ function showCard(d) {
   if (!G || !G.nodes.length) { card.hidden = true; return; }
   card.hidden = false;
   card.classList.remove("has-art");
+  if (!player.paused) player.pause();
   if (!d) {
     const top = G.hubs.slice(0, 5);
     card.innerHTML = top.length
@@ -464,8 +546,9 @@ function showCard(d) {
       : `<h2>Finding genres…</h2><p class="meta">Songs are linking up to their genres as they're found.</p>`;
   } else if (d.type === "genre") {
     const songs = G.nodes.filter(s => s.type === "song" && s.genres.includes(d.name)).sort((a, b) => a.rank - b.rank);
-    card.innerHTML = `<h2>${esc(d.name)}</h2><p class="desc" id="gdesc"><span class="meta">Looking up what this genre is…</span></p><p class="meta">${songs.length} of your top songs · ${Math.round(d.weight / G.totalW * 100)}% of your listening</p><ol>${songs.slice(0, 8).map(s => `<li><a href="${esc(s.t.external_urls.spotify)}" target="_blank" rel="noopener">${esc(s.label)}</a> · ${esc(s.t.artists[0].name)}</li>`).join("")}</ol>${songs.length > 8 ? `<p class="meta">+${songs.length - 8} more</p>` : ""}`;
+    card.innerHTML = `<h2>${esc(d.name)}</h2><p class="desc" id="gdesc"><span class="meta">Looking up what this genre is…</span></p><p class="meta">${songs.length} of your top songs · ${Math.round(d.weight / G.totalW * 100)}% of your listening</p><ol>${songs.slice(0, 8).map(s => `<li><a href="${esc(s.t.external_urls.spotify)}" target="_blank" rel="noopener">${esc(s.label)}</a> · ${esc(s.t.artists[0].name)}</li>`).join("")}</ol>${songs.length > 8 ? `<p class="meta">+${songs.length - 8} more</p>` : ""}<h3 class="dh">Discover ${DISC_N} more</h3><div id="disc" data-g="${esc(d.name)}"><p class="meta">Finding popular ${esc(d.name)} songs you don't have yet…</p></div>`;
     fillDescription(d.name);
+    fillDiscover(d.name);
   } else {
     const t = d.t, artists = t.artists.map(a => a.name).join(", ");
     card.classList.add("has-art");

@@ -17,3 +17,6 @@ Drag nodes, scroll or pinch to zoom (song titles appear when zoomed in), hover t
 ## Full listening history
 
 Spotify's API only shows top lists and your last 50 plays. For everything, request your data at spotify.com/account/privacy ("Extended streaming history", up to 30 days; or "Account data", up to 5 days, covering the past year). When the email arrives, download the zip and use **Import history** on the page: you can pick the zip itself or the JSON files inside. It adds an **All time** view sized by real play counts (a play counts from 30 seconds). The data stays in your browser.
+
+## Discover
+Focus a genre and the card lists 10 popular songs in it that aren't already in your top lists. They're the songs that show up most across public Deezer playlists named after that genre (at most two per artist), each matched to Spotify for a direct link and cover. Results are cached for two weeks per genre.
