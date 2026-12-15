@@ -384,7 +384,7 @@ function draw() {
       .on("click", (e, d) => { e.stopPropagation(); setFocus(d.id); });
   svg.on("click", () => setFocus(null));
 
-  if (S.focus && nb.has(S.focus)) setFocus(S.focus, true); else { S.focus = null; showCard(null); }
+  if (S.focus && (nb.has(S.focus) || (isCombo(S.focus) && comboGenres(S.focus).every(g => nb.has("g:" + g))))) setFocus(S.focus, true); else { S.focus = null; showCard(null); }
 }
 
 function applyDisplay() {
@@ -405,8 +405,34 @@ function applyForces(kick = true) {
 }
 
 // Focus: fan the neighbours out in a ring around the focused node so their labels have room.
+// ---- Genre combos: "rock and electronic" focuses both genres and the songs tagged with all of them ----
+const isCombo = id => typeof id === "string" && id.startsWith("combo:");
+const comboGenres = id => id.slice(6).split("|");
+const comboSongs = names => V.G.nodes.filter(n => n.type === "song" && names.every(g => n.genres.includes(g))).sort((a, b) => a.rank - b.rank);
+function setCombo(id, keepCamera) {
+  const names = comboGenres(id), gids = names.map(g => "g:" + g);
+  const gnodes = gids.map(g => V.G.nodes.find(n => n.id === g)).filter(Boolean);
+  const shared = comboSongs(names), sharedIds = new Set(shared.map(n => n.id));
+  S.focus = id;
+  highlight(id);
+  showComboCard(names, shared);
+  // Pull the shared songs into a ring between the genres.
+  const mid = () => [d3.mean(gnodes, n => n.x), d3.mean(gnodes, n => n.y)];
+  const [cx, cy] = mid();
+  const R = Math.max(60, shared.length * 9);
+  sim.force("ring", d3.forceRadial(R, cx, cy).strength(n => sharedIds.has(n.id) ? 0.5 : 0));
+  sim.force("link").strength(l => (sharedIds.has(l.source.id) || sharedIds.has(l.target.id)) ? 0.05 : CFG.linkForce * l.strength);
+  const f = sim.force("ring");
+  sim.on("tick.ring", () => { const [x, y] = mid(); f.x(x).y(y); });
+  if (!keepCamera) {
+    const t = V.transform, k = Math.max(t.k, 1);
+    V.svg.transition().duration(600).call(V.zoom.transform, d3.zoomIdentity.translate(V.W / 2 - cx * k, V.H / 2 - cy * k).scale(k));
+  }
+  sim.alpha(Math.max(sim.alpha(), 0.4)).restart();
+}
 function setFocus(id, keepCamera) {
   if (!V) return;
+  if (isCombo(id)) return setCombo(id, keepCamera);
   S.focus = id;
   highlight(id);
   const d = id ? V.G.nodes.find(n => n.id === id) : null;
@@ -434,6 +460,15 @@ function setFocus(id, keepCamera) {
 
 function highlight(id) {
   if (!V) return;
+  if (isCombo(id)) {
+    const names = comboGenres(id), gids = new Set(names.map(g => "g:" + g)), shared = new Set(comboSongs(names).map(n => n.id));
+    S.hot = new Set([...gids, ...shared]);
+    V.node.classed("dim", d => !S.hot.has(d.id)).classed("hot", d => gids.has(d.id));
+    const on = l => (shared.has(l.source.id) && gids.has(l.target.id)) || (shared.has(l.target.id) && gids.has(l.source.id));
+    V.link.classed("dim", l => !on(l)).classed("hot", on);
+    placeLabels();
+    return;
+  }
   S.hot = id ? V.nb.get(id) : null;
   V.node.classed("dim", d => S.hot && !S.hot.has(d.id)).classed("hot", d => !!S.hot && d.id === id);
   V.link.classed("dim", l => S.hot && !(l.source.id === id || l.target.id === id))
@@ -609,6 +644,14 @@ async function fillArt(t) {
   img.onload = () => img.classList.add("ok");
   img.src = url;
 }
+function showComboCard(names, shared) {
+  const card = $("card");
+  card.hidden = false; card.classList.remove("has-art");
+  if (!player.paused) player.pause();
+  const title = names.join(" + "), key = names.join(" ");
+  card.innerHTML = `<h2>${esc(title)}</h2><p class="meta">${shared.length ? `${shared.length} of your songs are tagged with ${names.length > 2 ? "all of these" : "both"}:` : `None of your top songs are tagged with ${names.length > 2 ? "all of these" : "both"} yet.`}</p>${shared.length ? `<ol>${shared.slice(0, 15).map(s => `<li><a href="${esc(s.t.external_urls.spotify)}" target="_blank" rel="noopener">${esc(s.label)}</a> · ${esc(s.t.artists[0].name)}</li>`).join("")}</ol>${shared.length > 15 ? `<p class="meta">+${shared.length - 15} more</p>` : ""}` : ""}<h3 class="dh">Discover ${DISC_N} more</h3><div id="disc" data-g="${esc(key)}"><p class="meta">Looking for playlists that mix ${esc(title)}…</p></div>`;
+  fillDiscover(key);
+}
 function showCard(d) {
   const card = $("card"), G = S.graph;
   if (!G || !G.nodes.length) { card.hidden = true; return; }
@@ -659,9 +702,28 @@ function buildSettings() {
 }
 
 // ---------------- Jump-to search (above the card) ----------------
+function bestGenre(q) {
+  let best = null, bs = 9;
+  for (const d of S.graph.nodes) if (d.type === "genre") {
+    const t = d.name, sc = t === q ? 0 : t.startsWith(q) ? 1 : t.includes(" " + q) ? 2 : t.includes(q) ? 3 : 9;
+    if (sc < bs || (sc === bs && best && d.count > best.count)) { best = d; bs = sc; }
+  }
+  return best;
+}
+function comboMatch(q) {
+  const parts = q.split(/\s*(?:\+|&|,|\/|\band\b|\bwith\b|\bplus\b)\s*/).map(x => x.trim()).filter(Boolean);
+  if (parts.length < 2 || !V) return null;
+  const gs = [];
+  for (const p of parts) { const g = bestGenre(p); if (!g) return { d: null, sc: -1, title: `No "${p}" genre on this map`, sub: "try another range or spelling", kind: "" }; if (!gs.includes(g.name)) gs.push(g.name); }
+  if (gs.length < 2) return null;
+  const n = comboSongs(gs).length;
+  return { d: { id: "combo:" + gs.join("|") }, sc: -1, title: gs.join(" + "), sub: n ? `${n} song${n === 1 ? "" : "s"} in ${gs.length > 2 ? "all" : "both"}` : "no shared songs yet", kind: "mix" };
+}
 function jumpMatches(q) {
   q = q.trim().toLowerCase();
   if (!q || !S.graph) return [];
+  const combo = comboMatch(q);
+  if (combo) return [combo];
   const score = (text) => { const t = text.toLowerCase(); return t === q ? 0 : t.startsWith(q) ? 1 : t.includes(" " + q) ? 2 : t.includes(q) ? 3 : 9; };
   const out = [];
   for (const d of S.graph.nodes) {
@@ -680,7 +742,7 @@ function setupJump() {
     list.hidden = !items.length;
     list.innerHTML = items.map((m, i) => `<li role="option" data-i="${i}" class="${i === sel ? "on" : ""}" aria-selected="${i === sel}"><span>${esc(m.title)}${m.sub ? ` <span class="sub">· ${esc(m.sub)}</span>` : ""}</span><span class="kind">${m.kind}</span></li>`).join("");
   };
-  const go = m => { if (!m) return; setFocus(m.d.id); input.value = m.title; items = []; render(); input.blur(); };
+  const go = m => { if (!m || !m.d) return; setFocus(m.d.id); input.value = m.title; items = []; render(); input.blur(); };
   input.addEventListener("input", () => { items = jumpMatches(input.value); sel = 0; render(); });
   input.addEventListener("keydown", e => {
     if (e.key === "ArrowDown" && items.length) { sel = (sel + 1) % items.length; render(); e.preventDefault(); }

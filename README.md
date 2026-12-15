@@ -23,3 +23,6 @@ Focus a genre and the card lists 10 popular songs in it that aren't already in y
 
 ## Per-song genres
 Each song is looked up on MusicBrainz (about one a second, first time only), then ListenBrainz gives the genre tags people put on that song and on its album. Song tags count double; weak one-off tags are dropped. Songs with no tags of their own fall back to their artist's genres, and the song card says which source it used.
+
+## Genre mixes
+Type two or more genres in the find box, joined by "and", "+", "&" or commas (for example "rock and electronic"). Enter focuses all of them and lights up the songs tagged with every one, and the card lists those songs plus 10 popular songs from playlists that mix the genres.
