@@ -552,7 +552,7 @@ function showCard(d) {
   } else {
     const t = d.t, artists = t.artists.map(a => a.name).join(", ");
     card.classList.add("has-art");
-    card.innerHTML = `<div class="art"><img alt="Cover of ${esc(t.album?.name || t.name)}" id="artImg"></div><div class="body"><h2>${esc(t.name)}</h2><p class="meta">${esc(artists)}${t.album?.name ? " · " + esc(t.album.name) : ""}</p><p class="meta">${t.plays ? `${t.plays} plays · ${t.minutes} min listened` : `#${d.rank} in your top songs`}</p>${d.genres.length ? `<div class="tags">${d.genres.map(g => `<span>${esc(g)}</span>`).join("")}</div>` : `<p class="meta">No genre tags found for this artist.</p>`}<a class="play" href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">▶ Play on Spotify</a></div>`;
+    card.innerHTML = `<div class="art"><img alt="Cover of ${esc(t.album?.name || t.name)}" id="artImg"></div><div class="body"><h2>${esc(t.name)}</h2><p class="meta">${esc(artists)}${t.album?.name ? " · " + esc(t.album.name) : ""}</p><p class="meta">${t.plays ? `${t.plays} plays · ${t.minutes} min listened` : `#${d.rank} in your top songs`}</p>${d.genres.length ? `<div class="tags">${d.genres.map(g => `<span>${esc(g)}</span>`).join("")}</div>` : `<p class="meta">No genre tags found for this artist.</p>`}<a class="play" href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">▶ Play in Spotify</a></div>`;
     fillArt(t);
   }
 }
@@ -642,6 +642,30 @@ $("range").onclick = e => {
 };
 let resizeT;
 addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => S.top[S.range] && draw(), 250); });
+
+// Open Spotify links in the app (spotify: URIs). If the app doesn't take over within ~1.5s, fall back to the web player.
+function appUri(href) {
+  const m = href.match(/open\.spotify\.com\/(track|album|artist|playlist)\/([A-Za-z0-9]+)/);
+  if (m) return `spotify:${m[1]}:${m[2]}`;
+  const q = href.match(/open\.spotify\.com\/search\/([^?#]+)/);
+  return q ? "spotify:search:" + q[1] : null;
+}
+document.addEventListener("click", ev => {
+  const a = ev.target.closest && ev.target.closest('a[href*="open.spotify.com"]');
+  if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button) return;
+  const uri = appUri(a.href);
+  if (!uri) return;
+  ev.preventDefault();
+  let left = false;
+  const away = () => { left = true; };
+  addEventListener("blur", away, { once: true });
+  document.addEventListener("visibilitychange", away, { once: true });
+  location.href = uri;
+  setTimeout(() => {
+    removeEventListener("blur", away); document.removeEventListener("visibilitychange", away);
+    if (!left && document.visibilityState === "visible" && document.hasFocus()) window.open(a.href, "_blank", "noopener");
+  }, 1500);
+});
 
 (async function start() {
   try { await handleRedirect(); } catch (e) { $("loginErr").textContent = e.message; }
