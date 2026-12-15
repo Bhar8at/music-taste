@@ -230,7 +230,7 @@ function buildGraph(range) {
   const hubs = Object.keys(count).filter(g => count[g] >= 2).sort((a, b) => weight[b] - weight[a]).slice(0, 30);
   const hubSet = new Set(hubs);
   const colour = {}; hubs.slice(0, INKS.length).forEach((g, i) => colour[g] = INKS[i]);
-  songs.forEach(s => { s.genres = s.genres.filter(g => hubSet.has(g)); s.colour = colour[s.genres[0]] || PENCIL; });
+  songs.forEach(s => { s.genres = s.allGenres.filter(g => hubSet.has(g)).slice(0, 3); s.colour = colour[s.genres[0]] || PENCIL; });
   if (!CFG.orphans) songs = songs.filter(s => s.genres.length);
   let genreNodes = hubs.map(g => ({ id: "g:" + g, type: "genre", name: g, label: g, count: count[g], weight: weight[g] }));
   // Search filter: keep matching songs/genres plus whatever they connect to.
