@@ -3,65 +3,43 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>My Music Taste</title>
-<link rel="stylesheet" href="style.css">
+<title>Genre Map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <header>
-  <h1>My Music Taste</h1>
-  <div class="head-right">
-    <span id="who" class="muted"></span>
-    <button class="btn ghost small" id="settingsBtn" hidden>Settings</button>
-    <button class="btn ghost small" id="logout" hidden>Log out</button>
+  <div>
+    <h1>Genre Map</h1>
+    <p class="sub" id="sub">Your top songs, pulled together by the genres they share.</p>
+  </div>
+  <div class="controls" id="controls" hidden>
+    <div class="seg" id="range">
+      <button data-r="short_term">4 weeks</button>
+      <button data-r="medium_term" class="on">6 months</button>
+      <button data-r="long_term">1 year</button>
+    </div>
+    <button class="link" id="logout">Log out</button>
   </div>
 </header>
 
-<main>
-  <section id="login" class="card narrow" hidden>
-    <h2>Log in with Spotify</h2>
-    <p class="muted">This page only reads your listening data. It runs on your computer and talks directly to Spotify, MusicBrainz (genres) and Deezer (artist popularity).</p>
-    <p id="loginErr" class="err"></p>
-    <button class="btn" id="loginBtn">Log in with Spotify</button>
-  </section>
+<section id="login" hidden>
+  <p>See which genres your listening actually lives in.</p>
+  <p id="loginErr" class="err"></p>
+  <button class="btn" id="loginBtn">Log in with Spotify</button>
+</section>
 
-  <section id="settings" class="card narrow" hidden>
-    <h2>Settings</h2>
-    <label for="lfmKey">Last.fm API key (optional)</label>
-    <p class="muted">Adds mood tags and better genre coverage. Get a free key at last.fm/api/account/create.</p>
-    <input id="lfmKey" placeholder="Paste Last.fm API key" autocomplete="off">
-    <div class="row">
-      <button class="btn" id="saveSettings">Save</button>
-      <button class="btn ghost" id="clearCache">Clear genre &amp; popularity cache</button>
-      <button class="btn ghost" id="closeSettings">Close</button>
-    </div>
-  </section>
+<div id="progress" hidden><span id="progText"></span><i><b id="progBar"></b></i></div>
 
-  <section id="app" hidden>
-    <nav class="tabs" id="tabs">
-      <button class="tab active" data-view="overview">Genres &amp; moods</button>
-      <button class="tab" data-view="map">Genre map</button>
-      <button class="tab" data-view="shift">Taste shift</button>
-      <button class="tab" data-view="era">Era &amp; variety</button>
-      <button class="tab" data-view="habits">Habits</button>
-      <button class="tab" data-view="niche">Mainstream vs niche</button>
-      <button class="tab" data-view="lists">Top lists</button>
-    </nav>
-    <div class="filters" id="rangeRow">
-      <span class="muted">Time range</span>
-      <div class="seg" id="range">
-        <button data-r="short_term">Last 4 weeks</button>
-        <button data-r="medium_term" class="on">Last 6 months</button>
-        <button data-r="long_term">Last year</button>
-      </div>
-    </div>
-    <div id="progress" class="progress" hidden><div class="bar"><span id="progBar"></span></div><span id="progText" class="muted"></span></div>
-    <div id="view"></div>
-  </section>
+<main id="stage" hidden>
+  <svg id="graph" aria-label="Force-directed graph of your top songs linked to their genres"></svg>
+  <aside id="card" hidden></aside>
+  <p class="hint">Drag to move nodes · scroll or pinch to zoom · tap a genre to focus it</p>
 </main>
 
-<div id="tip" class="tip" hidden></div>
-
-<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
-<script src="app.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

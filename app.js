@@ -1,26 +1,24 @@
 "use strict";
+{
 // ============================================================
-// My Music Taste: everything runs in the browser.
-// Data: Spotify (top items, recent plays, saved tracks),
-// MusicBrainz (genre tags), Deezer (fan counts),
-// Last.fm (optional: moods, genres, listener counts).
+// Genre Map: your Spotify top songs as a force-directed graph,
+// linked to genre hubs (genres from MusicBrainz tags).
 // ============================================================
 
 const CLIENT_ID = "c47190b153684f78985cc3ea9cae1806";
 const REDIRECT_URI = location.origin + location.pathname.replace(/index\.html$/, "");
-const SCOPES = "user-top-read user-read-recently-played user-library-read";
+const SCOPES = "user-top-read";
 const RANGES = ["short_term", "medium_term", "long_term"];
-const RANGE_LABEL = { short_term: "Last 4 weeks", medium_term: "Last 6 months", long_term: "Last year" };
-const SERIES = [1, 2, 3, 4, 5, 6, 7, 8].map(i => `var(--series-${i})`);
+// Muted "ink" colours for the biggest genres; everything else is pencil grey.
+const INKS = ["#2f4b7c", "#a04a2f", "#4c7a46", "#a8801f", "#76507d", "#2c7472", "#8a6a45"];
+const PENCIL = "#9b9180";
 
 const $ = id => document.getElementById(id);
 const store = localStorage;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const jget = (k, d) => { try { return JSON.parse(store.getItem(k)) ?? d; } catch { return d; } };
-const jset = (k, v) => store.setItem(k, JSON.stringify(v));
-const pct = x => (x * 100).toFixed(x < 0.1 ? 1 : 0) + "%";
-const fmtNum = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
+const jset = (k, v) => { try { store.setItem(k, JSON.stringify(v)); } catch {} };
 
 // ---------------- Auth (PKCE) ----------------
 function randomString(len) {
@@ -49,7 +47,6 @@ async function tokenRequest(body) {
   if (!res.ok) throw new Error(d.error_description || d.error || "Token request failed");
   store.setItem("access_token", d.access_token);
   if (d.refresh_token) store.setItem("refresh_token", d.refresh_token);
-  if (d.scope) store.setItem("granted_scopes", d.scope);
   store.setItem("expires_at", Date.now() + d.expires_in * 1000 - 60000);
 }
 async function handleRedirect() {
@@ -66,476 +63,215 @@ async function token() {
   }
   return store.getItem("access_token");
 }
-const hasScope = s => (store.getItem("granted_scopes") || "").split(" ").includes(s);
 function logout() {
   ["access_token", "refresh_token", "expires_at", "granted_scopes"].forEach(k => store.removeItem(k));
   location.reload();
 }
 
-// ---------------- Spotify API ----------------
+// ---------------- Spotify ----------------
 async function sp(path) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const res = await fetch("https://api.spotify.com/v1" + path, { headers: { Authorization: "Bearer " + await token() } });
     if (res.status === 429) { await sleep((Number(res.headers.get("Retry-After")) || 2) * 1000); continue; }
     if (res.status === 401) { store.removeItem("expires_at"); continue; }
-    if (!res.ok) { const e = new Error(`Spotify ${res.status} on ${path.split("?")[0]}`); e.status = res.status; throw e; }
+    if (!res.ok) throw new Error(`Spotify error ${res.status}`);
     return res.json();
   }
   throw new Error("Spotify kept refusing requests. Try again in a minute.");
 }
-async function topItems(type, range) {
-  const a = await sp(`/me/top/${type}?limit=50&offset=0&time_range=${range}`);
-  let items = a.items;
-  if (a.total > 50) { const b = await sp(`/me/top/${type}?limit=50&offset=49&time_range=${range}`); items = items.concat(b.items.slice(1)); }
-  return items;
-}
-async function savedTracks(max = 1000) {
-  let out = [], url = "/me/tracks?limit=50";
-  while (url && out.length < max) {
-    const d = await sp(url);
-    out = out.concat(d.items);
-    url = d.next ? d.next.replace("https://api.spotify.com/v1", "") : null;
-  }
-  return out;
+async function topTracks(range) {
+  const a = await sp(`/me/top/tracks?limit=50&offset=0&time_range=${range}`);
+  if (a.total <= 50) return a.items;
+  const b = await sp(`/me/top/tracks?limit=50&offset=49&time_range=${range}`);
+  return a.items.concat(b.items.slice(1));
 }
 
-// ---------------- Play history (built up from recent plays) ----------------
-function mergeHistory(recent) {
-  const hist = jget("play_history", []);
-  const seen = new Set(hist.map(h => h.at));
-  for (const p of recent) {
-    if (seen.has(p.played_at)) continue;
-    hist.push({ at: p.played_at, id: p.track.id, name: p.track.name, artists: p.track.artists.map(a => ({ id: a.id, name: a.name })) });
-  }
-  hist.sort((a, b) => a.at < b.at ? -1 : 1);
-  const trimmed = hist.slice(-20000);
-  jset("play_history", trimmed);
-  return trimmed;
-}
-
-// ---------------- Tag sources ----------------
-// Tags that describe place, gender, era etc. rather than a sound.
-const NOT_GENRE = new Set(["seen live", "british", "english", "american", "usa", "uk", "united kingdom", "united states", "canadian", "australian", "irish", "scottish", "french", "german", "swedish", "korean", "japanese", "indian", "nigerian", "south african", "jamaican", "brazilian", "spanish", "italian", "dutch", "norwegian", "london", "new york", "los angeles", "atlanta", "toronto", "female vocalists", "male vocalists", "female vocalist", "male vocalist", "female", "male", "singer-songwriter", "singer", "songwriter", "rapper", "producer", "dj", "composer", "multiple personalities", "favorites", "favourite", "favorite", "favourites", "awesome", "beautiful", "cool", "good", "love", "under 2000 listeners", "spotify", "musician", "band", "duo", "group", "american rapper", "ambient-ish", "vocalist", "instrumental", "remix", "cover", "covers", "live", "soundtrack composer", "actor", "actress", "tiktok", "viral", "youtube", "best", "hip hop artist", "rnb artist"]);
-const MOODS = new Set(["chill", "chillout", "chill out", "sad", "melancholic", "melancholy", "happy", "energetic", "dark", "romantic", "mellow", "aggressive", "uplifting", "atmospheric", "dreamy", "calm", "relaxing", "relax", "party", "emotional", "angry", "upbeat", "sexy", "epic", "peaceful", "nostalgic", "moody", "feel good", "feelgood", "groovy", "hype", "smooth", "intense", "heartbreak", "summer", "night", "late night", "sensual", "fun", "catchy", "haunting", "ethereal", "soothing", "depressing"]);
-function normTag(t) { return t.toLowerCase().trim().replace(/\s+/g, " "); }
-function looksLikeGenre(t) { return !NOT_GENRE.has(t) && !MOODS.has(t) && !/^\d/.test(t) && !/\d0s$/.test(t) && t.length > 1 && t.length < 32; }
-
-if (store.getItem("cache_v") !== "2") { store.removeItem("dz_fans"); store.setItem("cache_v", "2"); } // v2: better Deezer name matching
-const mbCache = () => jget("mb_tags", {});
-const dzCache = () => jget("dz_fans", {});
-const lfCache = () => jget("lf_info", {});
+// ---------------- Genres (MusicBrainz tags) ----------------
+const NOT_GENRE = new Set(["seen live", "british", "english", "american", "usa", "uk", "united kingdom", "united states", "canadian", "australian", "irish", "scottish", "french", "german", "swedish", "korean", "japanese", "indian", "nigerian", "south african", "jamaican", "brazilian", "spanish", "italian", "dutch", "norwegian", "london", "new york", "los angeles", "atlanta", "toronto", "female vocalists", "male vocalists", "female vocalist", "male vocalist", "female", "male", "singer-songwriter", "singer", "songwriter", "rapper", "producer", "dj", "composer", "favorites", "favourite", "favorite", "favourites", "awesome", "beautiful", "cool", "good", "love", "spotify", "musician", "band", "duo", "group", "vocalist", "instrumental", "remix", "cover", "covers", "live", "actor", "actress", "tiktok", "viral", "youtube", "best", "top 100", "top 10", "top 5", "sxsw", "chill", "sad", "happy", "party", "summer"]);
+const normTag = t => t.toLowerCase().trim().replace(/\s+/g, " ").replace(/^hip-hop$/, "hip hop");
+const isGenre = t => !NOT_GENRE.has(t) && !/^\d/.test(t) && !/\d0s$/.test(t) && t.length > 1 && t.length < 32;
 
 async function mbLookup(name) {
   const url = "https://musicbrainz.org/ws/2/artist/?fmt=json&limit=5&query=" + encodeURIComponent(`artist:"${name.replace(/"/g, "")}"`);
   for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch(url);
+    let res;
+    try { res = await fetch(url); } catch { await sleep(2000); continue; }
     if (res.status === 503 || res.status === 429) { await sleep(2500); continue; }
-    if (!res.ok) return { tags: [] };
-    const d = await res.json();
-    const lc = name.toLowerCase();
-    const cands = (d.artists || []).filter(a => a.score >= 80);
-    const best = cands.find(a => a.name.toLowerCase() === lc && (a.tags || []).length) || cands.find(a => a.name.toLowerCase() === lc) || cands[0];
-    const tags = (best?.tags || []).filter(t => t.count > 0).sort((a, b) => b.count - a.count).map(t => normTag(t.name));
-    return { tags };
+    if (!res.ok) return [];
+    const d = await res.json(), lc = name.toLowerCase();
+    const c = (d.artists || []).filter(a => a.score >= 80);
+    const best = c.find(a => a.name.toLowerCase() === lc && (a.tags || []).length) || c.find(a => a.name.toLowerCase() === lc) || c[0];
+    return (best?.tags || []).filter(t => t.count > 0).sort((a, b) => b.count - a.count).map(t => normTag(t.name));
   }
-  return { tags: [] };
+  return [];
 }
-function dzLookup(name) {
-  return new Promise(resolve => {
-    const cb = "dz_" + randomString(10);
-    const s = document.createElement("script");
-    const done = v => { delete window[cb]; s.remove(); resolve(v); };
-    window[cb] = d => {
-      const lc = name.toLowerCase();
-      // Several artists can share a name: take the biggest exact match, else the top search result.
-      const exact = (d.data || []).filter(a => a.name.toLowerCase() === lc).sort((a, b) => b.nb_fan - a.nb_fan);
-      const hit = exact[0] || (d.data || [])[0];
-      done(hit ? hit.nb_fan : null);
-    };
-    s.onerror = () => done(null);
-    s.src = "https://api.deezer.com/search/artist?limit=5&output=jsonp&callback=" + cb + "&q=" + encodeURIComponent(name);
-    document.body.appendChild(s);
-    setTimeout(() => window[cb] && done(null), 10000);
-  });
-}
-async function lfLookup(name, key) {
-  const base = "https://ws.audioscrobbler.com/2.0/?format=json&autocorrect=1&api_key=" + encodeURIComponent(key) + "&artist=" + encodeURIComponent(name);
-  try {
-    const [tags, info] = await Promise.all([
-      fetch(base + "&method=artist.gettoptags").then(r => r.json()),
-      fetch(base + "&method=artist.getinfo").then(r => r.json()),
-    ]);
-    const t = (tags.toptags?.tag || []).filter(x => Number(x.count) >= 10).map(x => normTag(x.name));
-    return { tags: t, listeners: Number(info.artist?.stats?.listeners) || null };
-  } catch { return { tags: [], listeners: null }; }
-}
+const genresOf = id => {
+  const out = [];
+  for (const t of (S.tags[id] || [])) if (isGenre(t) && !out.includes(t)) out.push(t);
+  return out.slice(0, 2);
+};
 
-// Fetch tags/popularity for every artist we care about, with caching and progress.
-async function enrichArtists(artists, onProgress) {
-  const mb = mbCache(), dz = dzCache(), lf = lfCache();
-  const key = store.getItem("lastfm_key");
-  const todo = artists.filter(a => !(a.id in mb) || !(a.id in dz) || (key && !(a.id in lf)));
-  let done = 0;
-  for (const a of todo) {
-    const jobs = [];
-    if (!(a.id in dz)) jobs.push(dzLookup(a.name).then(v => { dz[a.id] = v; }));
-    if (key && !(a.id in lf)) jobs.push(lfLookup(a.name, key).then(v => { lf[a.id] = v; }));
-    if (!(a.id in mb)) { jobs.push(mbLookup(a.name).then(v => { mb[a.id] = v.tags; })); jobs.push(sleep(1100)); } // MusicBrainz allows ~1 request/second
-    await Promise.all(jobs);
-    done++;
-    if (done % 10 === 0 || done === todo.length) { jset("mb_tags", mb); jset("dz_fans", dz); jset("lf_info", lf); }
-    onProgress(done, todo.length);
-  }
-  jset("mb_tags", mb); jset("dz_fans", dz); jset("lf_info", lf);
-}
+// ---------------- State & loading ----------------
+const S = { top: {}, tags: jget("mb_tags", {}), range: "medium_term", focus: null };
 
-// Genre and mood tags for one artist, best source first.
-function artistTags(id) {
-  const lf = lfCache()[id], mb = mbCache()[id] || [];
-  const all = (lf && lf.tags.length ? lf.tags : []).concat(mb);
-  const genres = [], moods = [];
-  for (const t of all) {
-    if (MOODS.has(t)) { if (!moods.includes(t)) moods.push(t); }
-    else if (looksLikeGenre(t) && !genres.includes(t)) genres.push(t);
-  }
-  return { genres: genres.slice(0, 3), moods: moods.slice(0, 3) };
-}
-const primaryGenre = id => artistTags(id).genres[0] || "untagged";
-const artistFans = id => { const lf = lfCache()[id]; return lf?.listeners ?? dzCache()[id] ?? null; };
-const fanSource = () => store.getItem("lastfm_key") ? "Last.fm listeners" : "Deezer fans";
-
-// ---------------- Data load ----------------
-const S = { top: {}, artists: {}, recent: [], history: [], saved: null, savedErr: null, range: "medium_term", view: "overview", enriched: false };
-
-async function loadAll() {
-  progress(0.05, "Loading your Spotify data…");
-  const jobs = [];
-  for (const r of RANGES) {
-    jobs.push(topItems("tracks", r).then(v => S.top[r] = v));
-    jobs.push(topItems("artists", r).then(v => S.artists[r] = v));
-  }
-  jobs.push(sp("/me/player/recently-played?limit=50").then(d => { S.recent = d.items; S.history = mergeHistory(d.items); }));
-  await Promise.all(jobs);
-  render();
-
-  if (hasScope("user-library-read")) {
-    savedTracks().then(v => { S.saved = v; if (S.view === "habits") render(); })
-      .catch(e => { S.savedErr = e.message; if (S.view === "habits") render(); });
-  }
-
-  // Artists to tag: every top artist plus the main artist of every top track and recent play.
-  const map = new Map();
-  for (const r of RANGES) {
-    S.artists[r].forEach(a => map.set(a.id, { id: a.id, name: a.name }));
-    S.top[r].forEach(t => map.set(t.artists[0].id, { id: t.artists[0].id, name: t.artists[0].name }));
-  }
-  S.recent.forEach(p => map.set(p.track.artists[0].id, { id: p.track.artists[0].id, name: p.track.artists[0].name }));
-  const list = [...map.values()];
-  const missing = list.filter(a => !(a.id in mbCache())).length;
-  if (missing) progress(0.1, `Looking up genres for ${missing} artists. The first time takes a few minutes; after that it's cached.`);
-  await enrichArtists(list, (d, n) => {
-    progress(0.1 + 0.9 * d / n, `Looking up genres and popularity: ${d} of ${n} artists`);
-    if (d % 20 === 0 && !["lists", "habits"].includes(S.view)) render();
-  });
-  S.enriched = true;
-  progress(null);
-  render();
-}
 function progress(frac, text) {
   $("progress").hidden = frac === null;
   if (frac !== null) { $("progBar").style.width = Math.round(frac * 100) + "%"; $("progText").textContent = text; }
 }
 
-// ---------------- Analysis ----------------
-const rankWeight = (i, n) => (n - i) / n; // #1 = 1.0, last = ~0
-
-function genreShares(range) {
-  const arts = S.artists[range] || [];
-  const w = {}; let total = 0;
-  arts.forEach((a, i) => {
-    const g = artistTags(a.id).genres;
-    if (!g.length) return;
-    const rw = rankWeight(i, arts.length), split = [1, 0.6, 0.4].slice(0, g.length), ss = split.reduce((x, y) => x + y, 0);
-    g.forEach((name, j) => { w[name] = (w[name] || 0) + rw * split[j] / ss; total += rw * split[j] / ss; });
-  });
-  return Object.entries(w).map(([name, v]) => ({ name, share: v / total })).sort((a, b) => b.share - a.share);
-}
-function moodShares(range) {
-  const arts = S.artists[range] || [];
-  const w = {}; let total = 0;
-  arts.forEach((a, i) => artistTags(a.id).moods.forEach(m => { const rw = rankWeight(i, arts.length); w[m] = (w[m] || 0) + rw; total += rw; }));
-  return Object.entries(w).map(([name, v]) => ({ name, share: v / total })).sort((a, b) => b.share - a.share);
-}
-function taggedCoverage(range) {
-  const arts = S.artists[range] || [];
-  return arts.length ? arts.filter(a => artistTags(a.id).genres.length).length / arts.length : 0;
-}
-
-// ---------------- Rendering helpers ----------------
-const tipEl = () => $("tip");
-function bindTips(root) {
-  root.querySelectorAll("[data-tip]").forEach(el => {
-    el.addEventListener("mousemove", e => { const t = tipEl(); t.hidden = false; t.innerHTML = el.dataset.tip; t.style.left = Math.min(e.clientX + 14, innerWidth - 300) + "px"; t.style.top = (e.clientY + 14) + "px"; });
-    el.addEventListener("mouseleave", () => tipEl().hidden = true);
-  });
-}
-function hbars(rows, { fmt = pct, max } = {}) {
-  const m = max ?? Math.max(...rows.map(r => r.value), 1e-9);
-  return `<div class="hbars">${rows.map(r => `
-    <div class="name" title="${esc(r.name)}">${esc(r.name)}</div>
-    <div class="track" data-tip="${esc(r.tip || `<b>${esc(r.name)}</b><br>${fmt(r.value)}`)}"><div class="fill" style="width:${(r.value / m * 100).toFixed(1)}%;${r.color ? "background:" + r.color : ""}"></div></div>
-    <div class="val">${fmt(r.value)}</div>`).join("")}</div>`;
-}
-function tiles(list) { return `<div class="tiles">${list.map(t => `<div class="tile"><div class="l">${esc(t.l)}</div><div class="v">${esc(t.v)}</div>${t.s ? `<div class="l">${esc(t.s)}</div>` : ""}</div>`).join("")}</div>`; }
-function trackRow(n, t, right) {
-  const img = t.album?.images?.at(-1)?.url || "";
-  return `<li><span class="n">${n}</span><img src="${esc(img)}" alt=""><div style="min-width:0"><div class="t"><a href="${esc(t.external_urls?.spotify || "#")}" target="_blank">${esc(t.name)}</a></div><div class="a">${esc(t.artists.map(a => a.name).join(", "))} · ${esc(t.album?.name || "")}</div></div><span class="r">${right}</span></li>`;
-}
-function artistChip(a, extra = "") {
-  const img = a.images?.at(-1)?.url;
-  return `<span class="chip">${img ? `<img src="${esc(img)}" alt="">` : ""}${esc(a.name)}${extra ? `<span class="muted small">${esc(extra)}</span>` : ""}</span>`;
-}
-const waiting = what => `<p class="muted">${what} will appear once the genre lookup finishes.</p>`;
-
-// ---------------- Views ----------------
-function viewOverview() {
-  const r = S.range, g = genreShares(r).slice(0, 15), m = moodShares(r).slice(0, 10);
-  const cov = taggedCoverage(r);
-  const hasLf = !!store.getItem("lastfm_key");
-  let h = `<div class="grid2"><div class="card"><h3>Your top genres · ${RANGE_LABEL[r]}</h3>`;
-  h += g.length ? hbars(g.map(x => ({ name: x.name, value: x.share }))) : waiting("Genres");
-  h += `<p class="note">Each of your top artists adds weight to its genres, with higher-ranked artists counting more. ${pct(cov)} of your top artists have genre tags.</p></div>`;
-  h += `<div class="card"><h3>Moods</h3>`;
-  if (m.length) h += hbars(m.map(x => ({ name: x.name, value: x.share, color: "var(--series-7)" })));
-  else h += `<p class="muted">${hasLf ? (S.enriched ? "No mood tags found for these artists." : waiting("Moods")) : "Moods come from Last.fm tags. Add a free Last.fm API key in Settings to turn this on."}</p>`;
-  h += `</div></div>`;
-
-  // Genre families: which of your top artists sit in each top genre.
-  const arts = S.artists[r] || [];
-  const top6 = g.slice(0, 6);
-  if (top6.length) {
-    h += `<div class="card"><h3>Who's behind each genre</h3><div class="grid3">`;
-    for (const x of top6) {
-      const who = arts.filter(a => artistTags(a.id).genres.includes(x.name)).slice(0, 6);
-      h += `<div><b>${esc(x.name)}</b> <span class="muted small">${pct(x.share)}</span><div class="chips" style="margin-top:8px">${who.map(a => artistChip(a)).join("")}</div></div>`;
-    }
-    h += `</div></div>`;
+async function loadAll() {
+  progress(0.05, "Loading your top songs…");
+  await Promise.all(RANGES.map(r => topTracks(r).then(v => S.top[r] = v)));
+  draw();
+  const seen = new Map();
+  // Current range first, so its graph fills in soonest.
+  for (const r of [S.range, ...RANGES.filter(x => x !== S.range)])
+    S.top[r].forEach(t => seen.set(t.artists[0].id, t.artists[0].name));
+  const todo = [...seen].filter(([id]) => !(id in S.tags));
+  for (let i = 0; i < todo.length; i++) {
+    const [id, name] = todo[i];
+    const [tags] = await Promise.all([mbLookup(name), sleep(1100)]); // MusicBrainz allows about 1 request a second
+    S.tags[id] = tags;
+    progress((i + 1) / todo.length, `Finding genres: ${i + 1} of ${todo.length} artists (first visit only)`);
+    if ((i + 1) % 10 === 0 || i === todo.length - 1) { jset("mb_tags", S.tags); draw(); }
   }
-  return h;
+  progress(null);
 }
 
-function viewMap() {
-  const r = S.range, tracks = S.top[r] || [];
-  if (!tracks.length) return `<p class="muted">No top tracks for this period.</p>`;
-  // Group tracks by the main artist's primary genre. Bubble size = rank weight (Spotify doesn't share play counts).
-  const groups = {};
-  tracks.forEach((t, i) => {
-    const g = primaryGenre(t.artists[0].id);
-    (groups[g] ||= []).push({ t, rank: i + 1, value: 0.15 + rankWeight(i, tracks.length) });
+// ---------------- Graph ----------------
+let sim, posCache = new Map();
+
+function buildGraph(range) {
+  const tracks = S.top[range] || [];
+  const n = tracks.length || 1;
+  const count = {}, weight = {};
+  const songs = tracks.map((t, i) => {
+    const g = genresOf(t.artists[0].id);
+    const w = (n - i) / n;
+    g.forEach(x => { count[x] = (count[x] || 0) + 1; weight[x] = (weight[x] || 0) + w; });
+    return { id: "s:" + t.id, type: "song", t, rank: i + 1, w, genres: g };
   });
-  const ordered = Object.entries(groups).sort((a, b) => b[1].reduce((s, x) => s + x.value, 0) - a[1].reduce((s, x) => s + x.value, 0));
-  const named = ordered.filter(([g]) => g !== "untagged");
-  const colorOf = {}; named.slice(0, 7).forEach(([g], i) => colorOf[g] = SERIES[i]);
-  const legend = named.slice(0, 7).map(([g]) => `<span><i class="dot" style="background:${colorOf[g]}"></i>${esc(g)}</span>`).join("") + `<span><i class="dot" style="background:var(--other)"></i>Other / untagged</span>`;
-  setTimeout(() => drawPack(ordered, colorOf), 0);
-  return `<div class="card"><h3>Your top ${tracks.length} songs, grouped by genre · ${RANGE_LABEL[r]}</h3>
-    <div class="legend">${legend}</div><svg id="mapSvg"></svg>
-    <p class="note">Each bubble is a song. Bigger bubbles are higher in your top list, because Spotify ranks by how much you play but doesn't share exact play counts. Hover a bubble for details.</p></div>`;
-}
-function drawPack(ordered, colorOf) {
-  if (typeof d3 === "undefined") return;
-  const svg = d3.select("#mapSvg"); if (svg.empty()) return;
-  const W = svg.node().clientWidth || 900, H = Math.max(520, W * 0.7);
-  svg.attr("viewBox", `0 0 ${W} ${H}`);
-  const root = d3.hierarchy({ children: ordered.map(([g, items]) => ({ genre: g, children: items })) }).sum(d => d.value || 0);
-  d3.pack().size([W, H]).padding(d => d.depth === 0 ? 10 : 2)(root);
-  const tip = tipEl();
-  svg.selectAll("circle.group").data(root.children).join("circle").attr("class", "group").attr("cx", d => d.x).attr("cy", d => d.y).attr("r", d => d.r);
-  svg.selectAll("circle.leaf").data(root.leaves()).join("circle").attr("class", "leaf")
-    .attr("cx", d => d.x).attr("cy", d => d.y).attr("r", d => Math.max(d.r, 4))
-    .attr("fill", d => colorOf[d.parent.data.genre] || "var(--other)")
-    .on("mousemove", (e, d) => { tip.hidden = false; tip.innerHTML = `<b>${esc(d.data.t.name)}</b><br>${esc(d.data.t.artists.map(a => a.name).join(", "))}<br>#${d.data.rank} in your top list<br><span class="muted">${esc(d.parent.data.genre)}</span>`; tip.style.left = Math.min(e.clientX + 14, innerWidth - 300) + "px"; tip.style.top = (e.clientY + 14) + "px"; })
-    .on("mouseleave", () => tip.hidden = true)
-    .on("click", (e, d) => window.open(d.data.t.external_urls.spotify, "_blank"));
-  svg.selectAll("text").data(root.children.filter(d => d.r > 45)).join("text").attr("x", d => d.x).attr("y", d => d.y - d.r + 16).text(d => d.data.genre);
-}
-
-function viewShift() {
-  const [sa, ma, la] = RANGES.map(r => S.artists[r] || []);
-  const ids = arr => new Set(arr.map(a => a.id));
-  const sIds = ids(sa), lIds = ids(la), s50 = ids(sa.slice(0, 50)), m50 = ids(ma.slice(0, 50)), l50 = ids(la.slice(0, 50));
-  const newObs = sa.slice(0, 50).filter(a => !lIds.has(a.id)).slice(0, 12);
-  const fading = la.slice(0, 50).filter(a => !sIds.has(a.id)).slice(0, 12);
-  const staples = la.filter(a => s50.has(a.id) && m50.has(a.id) && l50.has(a.id)).slice(0, 12);
-  let h = `<div class="grid3">
-    <div class="card"><h3>New obsessions</h3><p class="muted small">In your last-4-weeks top 50, but not in your top 100 for the year.</p><div class="chips">${newObs.map(a => artistChip(a)).join("") || '<span class="muted">None. Your taste is steady!</span>'}</div></div>
-    <div class="card"><h3>Fading out</h3><p class="muted small">In your top 50 for the year, but not in your top 100 for the last 4 weeks.</p><div class="chips">${fading.map(a => artistChip(a)).join("") || '<span class="muted">None.</span>'}</div></div>
-    <div class="card"><h3>All-time staples</h3><p class="muted small">In your top 50 for all three periods.</p><div class="chips">${staples.map(a => artistChip(a)).join("") || '<span class="muted">None yet.</span>'}</div></div>
-  </div>`;
-  const gs = Object.fromEntries(genreShares("short_term").map(x => [x.name, x.share]));
-  const gl = Object.fromEntries(genreShares("long_term").map(x => [x.name, x.share]));
-  const names = [...new Set([...Object.keys(gs), ...Object.keys(gl)])];
-  const deltas = names.map(n => ({ name: n, d: (gs[n] || 0) - (gl[n] || 0) })).filter(x => Math.abs(x.d) >= 0.005).sort((a, b) => b.d - a.d);
-  const shown = deltas.slice(0, 8).concat(deltas.slice(-8).filter(x => x.d < 0 && !deltas.slice(0, 8).includes(x)));
-  h += `<div class="card"><h3>Genres rising and falling</h3><p class="muted small">Share of your listening in the last 4 weeks minus your share over the year, in percentage points.</p>`;
-  if (!shown.length) h += S.enriched ? `<p class="muted">Your genre mix hasn't shifted much.</p>` : waiting("Genre changes");
-  else {
-    const m = Math.max(...shown.map(x => Math.abs(x.d)));
-    h += `<div class="legend"><span><i class="dot" style="background:var(--up)"></i>More lately</span><span><i class="dot" style="background:var(--down)"></i>Less lately</span></div><div class="dbars">` + shown.map(x => `
-      <div class="name">${esc(x.name)}</div>
-      <div class="neg" data-tip="<b>${esc(x.name)}</b><br>4 weeks: ${pct(gs[x.name] || 0)}<br>Year: ${pct(gl[x.name] || 0)}">${x.d < 0 ? `<i style="width:${(-x.d / m * 100).toFixed(1)}%"></i>` : ""}</div>
-      <div class="pos" data-tip="<b>${esc(x.name)}</b><br>4 weeks: ${pct(gs[x.name] || 0)}<br>Year: ${pct(gl[x.name] || 0)}">${x.d > 0 ? `<i style="width:${(x.d / m * 100).toFixed(1)}%"></i>` : ""}</div>
-      <div class="val">${x.d > 0 ? "+" : "−"}${(Math.abs(x.d) * 100).toFixed(1)}</div>`).join("") + `</div>`;
-  }
-  return h + `</div>`;
-}
-
-function viewEra() {
-  const r = S.range, tracks = S.top[r] || [];
-  const years = tracks.map(t => parseInt((t.album?.release_date || "").slice(0, 4))).filter(y => y > 1900);
-  let h = "";
-  if (years.length) {
-    const sorted = [...years].sort((a, b) => a - b), median = sorted[Math.floor(sorted.length / 2)];
-    const nowY = new Date().getFullYear(), recent = years.filter(y => y >= nowY - 1).length / years.length;
-    const span = sorted.at(-1) - sorted[0];
-    const step = span > 30 ? 10 : span > 12 ? 5 : 1;
-    const bins = {};
-    years.forEach(y => { const b = Math.floor(y / step) * step; bins[b] = (bins[b] || 0) + 1; });
-    const keys = []; for (let b = Math.floor(sorted[0] / step) * step; b <= sorted.at(-1); b += step) keys.push(b);
-    const max = Math.max(...Object.values(bins));
-    const label = b => step === 10 ? `${b}s` : step === 5 ? `${b}–${String(b + 4).slice(2)}` : String(b);
-    h += tiles([
-      { l: "Typical release year", v: median, s: "median of your top songs" },
-      { l: "Brand new", v: pct(recent), s: `released ${nowY - 1} or later` },
-      { l: "Oldest song in your top list", v: sorted[0] },
-    ]);
-    h += `<div class="card"><h3>When your music is from · ${RANGE_LABEL[r]}</h3><div class="cols">${keys.map(b => `<div class="c" style="height:${((bins[b] || 0) / max * 100).toFixed(1)}%" data-tip="<b>${label(b)}</b><br>${bins[b] || 0} songs"></div>`).join("")}</div><div class="cols-x">${keys.map(b => `<span>${label(b)}</span>`).join("")}</div></div>`;
-  }
-  // Loyalty vs variety per time range.
-  const rows = RANGES.map(rg => {
-    const t = S.top[rg] || [];
-    const counts = {}; t.forEach(x => counts[x.artists[0].name] = (counts[x.artists[0].name] || 0) + 1);
-    const sortedA = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-    return { rg, n: t.length, uniq: sortedA.length, top: sortedA[0], top5: sortedA.slice(0, 5).reduce((s, x) => s + x[1], 0) / (t.length || 1) };
+  // Keep genres shared by at least 2 songs (max 30) as hubs so the graph stays readable.
+  const hubs = Object.keys(count).filter(g => count[g] >= 2).sort((a, b) => weight[b] - weight[a]).slice(0, 30);
+  const hubSet = new Set(hubs);
+  const colour = {}; hubs.slice(0, INKS.length).forEach((g, i) => colour[g] = INKS[i]);
+  const genreNodes = hubs.map(g => ({ id: "g:" + g, type: "genre", name: g, count: count[g], weight: weight[g] }));
+  const links = [];
+  songs.forEach(s => {
+    s.genres = s.genres.filter(g => hubSet.has(g));
+    s.colour = colour[s.genres[0]] || PENCIL;
+    s.genres.forEach((g, j) => links.push({ source: s.id, target: "g:" + g, strength: j === 0 ? 0.7 : 0.3 }));
   });
-  const cur = rows.find(x => x.rg === r);
-  if (cur && cur.n) {
-    const variety = cur.uniq / cur.n;
-    const verdict = variety > 0.75 ? "Explorer: you spread your listening across lots of artists." : variety > 0.5 ? "Balanced: a core of favourites plus plenty of variety." : "Loyalist: you go deep on a few artists.";
-    h += `<div class="card"><h3>Loyalty vs variety</h3><p>${esc(verdict)}</p>` + tiles([
-      { l: "Different artists in your top songs", v: `${cur.uniq} / ${cur.n}` },
-      { l: "Songs by your top 5 artists", v: pct(cur.top5) },
-      { l: "Your most repeated artist", v: cur.top ? cur.top[0] : "-", s: cur.top ? `${cur.top[1]} of your top ${cur.n} songs` : "" },
-    ]);
-    h += `<h3 style="margin-top:6px">Variety over time</h3>` + hbars(rows.map(x => ({ name: RANGE_LABEL[x.rg], value: x.uniq / (x.n || 1), tip: `<b>${RANGE_LABEL[x.rg]}</b><br>${x.uniq} different artists in ${x.n} top songs` })), { max: 1 });
-    h += `<p class="note">Variety = different artists ÷ songs in your top list. Higher means more spread out.</p></div>`;
-  }
-  return h;
+  const nodes = [...genreNodes, ...songs];
+  nodes.forEach(d => { const p = posCache.get(d.id); if (p) { d.x = p.x; d.y = p.y; } });
+  const totalW = Object.values(weight).reduce((a, b) => a + b, 0) || 1;
+  return { nodes, links, hubs, weight, totalW, colour };
 }
 
-function viewHabits() {
-  const hist = S.history;
-  let h = "";
-  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const grid = Array.from({ length: 7 }, () => Array(24).fill(0));
-  hist.forEach(p => { const d = new Date(p.at); grid[(d.getDay() + 6) % 7][d.getHours()]++; });
-  const max = Math.max(1, ...grid.flat());
-  const ramp = typeof d3 !== "undefined" ? d3.interpolateRgb("#21252b", "#338ced") : null;
-  const since = hist.length ? new Date(hist[0].at).toLocaleDateString() : "-";
-  const hourTotals = Array(24).fill(0); grid.forEach(r => r.forEach((v, i) => hourTotals[i] += v));
-  const peakH = hourTotals.indexOf(Math.max(...hourTotals));
-  const dayTotals = grid.map(r => r.reduce((a, b) => a + b, 0)), peakD = dayTotals.indexOf(Math.max(...dayTotals));
-  const fmtH = x => `${(x % 12) || 12}${x < 12 ? "am" : "pm"}`;
-  h += tiles([
-    { l: "Plays logged", v: hist.length, s: `since ${since}` },
-    { l: "Peak hour", v: hist.length ? fmtH(peakH) : "-" },
-    { l: "Busiest day", v: hist.length ? days[peakD] : "-" },
-  ]);
-  h += `<div class="card"><h3>Listening clock</h3><div class="heat"><div></div>${Array.from({ length: 24 }, (_, i) => `<div class="hl">${i % 3 === 0 ? fmtH(i) : ""}</div>`).join("")}`;
-  grid.forEach((row, di) => {
-    h += `<div class="lab">${days[di]}</div>` + row.map((v, hi) => `<div class="cell" style="background:${v ? (ramp ? ramp(0.15 + 0.85 * v / max) : "#338ced") : "#1f2023"}" data-tip="<b>${days[di]} ${fmtH(hi)}</b><br>${v} plays"></div>`).join("");
-  });
-  h += `</div><p class="note">Spotify only shares your last 50 plays, so this page saves them each time you open it. The more often you open it, the fuller this gets. Darker blue means more plays.</p></div>`;
+function draw() {
+  const svg = d3.select("#graph");
+  const W = svg.node().clientWidth, H = svg.node().clientHeight;
+  if (sim) { sim.nodes().forEach(d => posCache.set(d.id, { x: d.x, y: d.y })); sim.stop(); }
+  const G = buildGraph(S.range);
+  S.graph = G;
+  svg.selectAll("*").remove();
+  const root = svg.append("g");
+  const rOf = d => d.type === "genre" ? 5 + 2.4 * Math.sqrt(d.count) : 3.5 + 5 * d.w;
 
-  // Liked but forgotten
-  h += `<div class="card"><h3>Liked but forgotten</h3>`;
-  if (!hasScope("user-library-read")) {
-    h += `<p class="muted">This needs permission to read your Liked Songs.</p><button class="btn" onclick="login()">Grant access</button>`;
-  } else if (S.savedErr) {
-    h += `<p class="err">Couldn't load your Liked Songs (${esc(S.savedErr)}).</p>`;
-  } else if (!S.saved) {
-    h += `<p class="muted">Loading your Liked Songs…</p>`;
+  const link = root.append("g").selectAll("line").data(G.links).join("line").attr("class", "link");
+  const node = root.append("g").selectAll("g").data(G.nodes, d => d.id).join("g").attr("class", d => "node " + d.type);
+  node.append("circle").attr("r", rOf).attr("fill", d => d.type === "song" ? d.colour : null);
+  node.filter(d => d.type === "genre").append("text")
+    .attr("dy", d => -rOf(d) - 5).attr("text-anchor", "middle")
+    .style("font-size", d => Math.min(20, 12 + d.count * 0.6) + "px").text(d => d.name);
+  const songLabels = node.filter(d => d.type === "song").append("text")
+    .attr("x", d => rOf(d) + 4).attr("dy", "0.35em").text(d => d.t.name).style("opacity", 0);
+
+  // Who is connected to whom, for hover highlighting.
+  const nb = new Map(G.nodes.map(d => [d.id, new Set([d.id])]));
+  G.links.forEach(l => { nb.get(l.source).add(l.target); nb.get(l.target).add(l.source); });
+
+  // Obsidian-like physics: repelling nodes, springy links, gentle pull to the centre.
+  sim = d3.forceSimulation(G.nodes)
+    .force("link", d3.forceLink(G.links).id(d => d.id).distance(l => 30 + rOf(l.target)).strength(l => l.strength))
+    .force("charge", d3.forceManyBody().strength(d => d.type === "genre" ? -150 : -40).distanceMax(500))
+    .force("collide", d3.forceCollide(d => rOf(d) + 2))
+    .force("x", d3.forceX(W / 2).strength(0.045))
+    .force("y", d3.forceY(H / 2).strength(0.06))
+    .alphaDecay(0.02).velocityDecay(0.35)
+    .alpha(posCache.size ? 0.5 : 1)
+    .on("tick", () => {
+      link.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+      node.attr("transform", d => `translate(${d.x},${d.y})`);
+    });
+
+  // Zoom & pan; song titles fade in as you zoom.
+  let k = 1;
+  const zoom = d3.zoom().scaleExtent([0.25, 5]).on("zoom", e => {
+    root.attr("transform", e.transform); k = e.transform.k;
+    songLabels.style("opacity", d => labelOpacity(d));
+  });
+  svg.call(zoom).on("dblclick.zoom", null);
+  const labelOpacity = d => (S.hot && S.hot.has(d.id)) ? 1 : k > 1.8 ? Math.min(1, (k - 1.8) * 2) : 0;
+
+  // Drag: pin while dragging, let go and it springs back into the web.
+  node.call(d3.drag()
+    .on("start", (e, d) => { if (!e.active) sim.alphaTarget(0.25).restart(); d.fx = d.x; d.fy = d.y; })
+    .on("drag", (e, d) => { d.fx = e.x; d.fy = e.y; })
+    .on("end", (e, d) => { if (!e.active) sim.alphaTarget(0); d.fx = null; d.fy = null; }));
+
+  function highlight(id) {
+    S.hot = id ? nb.get(id) : null;
+    node.classed("dim", d => S.hot && !S.hot.has(d.id)).classed("hot", d => S.hot && d.id === id);
+    link.classed("dim", l => S.hot && !(l.source.id === id || l.target.id === id))
+        .classed("hot", l => S.hot && (l.source.id === id || l.target.id === id));
+    songLabels.style("opacity", d => labelOpacity(d));
+  }
+  node.on("pointerenter", (e, d) => { if (!S.focus) highlight(d.id); })
+      .on("pointerleave", () => { if (!S.focus) highlight(null); })
+      .on("click", (e, d) => { e.stopPropagation(); S.focus = d.id; highlight(d.id); showCard(d); });
+  svg.on("click", () => { S.focus = null; highlight(null); showCard(null); });
+
+  if (S.focus && nb.has(S.focus)) { highlight(S.focus); showCard(G.nodes.find(d => d.id === S.focus)); }
+  else { S.focus = null; showCard(null); }
+}
+
+function showCard(d) {
+  const card = $("card"), G = S.graph;
+  if (!G || !G.nodes.length) { card.hidden = true; return; }
+  card.hidden = false;
+  if (!d) {
+    const top = G.hubs.slice(0, 5);
+    card.innerHTML = top.length
+      ? `<h2>Mostly ${esc(top[0])}</h2><p class="meta">Your biggest genres, weighted by how high songs sit in your top list:</p><ol>${top.map(g => `<li><span style="color:${G.colour[g] || "inherit"}">●</span> ${esc(g)} · ${Math.round(G.weight[g] / G.totalW * 100)}%</li>`).join("")}</ol>`
+      : `<h2>Finding genres…</h2><p class="meta">Songs are linking up to their genres as they're found.</p>`;
+  } else if (d.type === "genre") {
+    const songs = G.nodes.filter(s => s.type === "song" && s.genres.includes(d.name)).sort((a, b) => a.rank - b.rank);
+    card.innerHTML = `<h2>${esc(d.name)}</h2><p class="meta">${songs.length} of your top songs · ${Math.round(d.weight / G.totalW * 100)}% of your listening</p><ol>${songs.slice(0, 8).map(s => `<li><a href="${esc(s.t.external_urls.spotify)}" target="_blank" rel="noopener">${esc(s.t.name)}</a> · ${esc(s.t.artists[0].name)}</li>`).join("")}</ol>`;
   } else {
-    const active = new Set();
-    RANGES.forEach(rg => (S.top[rg] || []).forEach(t => active.add(t.id)));
-    hist.forEach(p => active.add(p.id));
-    const forgotten = S.saved.filter(s => !active.has(s.track.id)).sort((a, b) => a.added_at < b.added_at ? -1 : 1);
-    h += `<p class="muted">${forgotten.length} of your ${S.saved.length} Liked Songs aren't in any of your top lists or recent plays. These are the ones you liked longest ago:</p>`;
-    h += `<ol class="tracks">${forgotten.slice(0, 30).map((s, i) => trackRow(i + 1, s.track, "liked " + new Date(s.added_at).toLocaleDateString(undefined, { month: "short", year: "numeric" }))).join("")}</ol>`;
+    const t = d.t;
+    card.innerHTML = `<h2>${esc(t.name)}</h2><p class="meta">${esc(t.artists.map(a => a.name).join(", "))} · #${d.rank} in your top songs</p><p class="meta">${d.genres.length ? "Genres: " + esc(d.genres.join(", ")) : "No genre tags found for this artist."}</p><a href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">Open in Spotify</a>`;
   }
-  return h + `</div>`;
-}
-
-function viewNiche() {
-  const r = S.range, arts = S.artists[r] || [];
-  const withFans = arts.map((a, i) => ({ a, i, fans: artistFans(a.id) })).filter(x => x.fans != null);
-  if (!withFans.length) return `<div class="card">${waiting("Popularity data")}</div>`;
-  const src = fanSource();
-  const buckets = [["Under 10k", 0, 1e4], ["10k – 100k", 1e4, 1e5], ["100k – 1M", 1e5, 1e6], ["1M – 10M", 1e6, 1e7], ["Over 10M", 1e7, Infinity]];
-  const counts = buckets.map(([name, lo, hi]) => ({ name, value: withFans.filter(x => x.fans >= lo && x.fans < hi).length }));
-  const sorted = [...withFans].sort((a, b) => a.fans - b.fans);
-  const median = sorted[Math.floor(sorted.length / 2)].fans;
-  const nicheShare = withFans.filter(x => x.fans < 1e5).length / withFans.length;
-  const verdict = median < 1e5 ? "Underground: most of your artists are small." : median < 1e6 ? "Off the beaten path: mostly mid-sized artists." : median < 5e6 ? "Mix of big names and smaller artists." : "Mainstream: mostly big artists.";
-  let h = tiles([
-    { l: "Typical artist size", v: fmtNum(median), s: `${src}, median` },
-    { l: "Small artists (under 100k)", v: pct(nicheShare), s: "of your top artists" },
-    { l: "Verdict", v: verdict.split(":")[0], s: verdict.split(": ")[1] },
-  ]);
-  h += `<div class="grid2"><div class="card"><h3>Your top artists by size · ${RANGE_LABEL[r]}</h3>${hbars(counts, { fmt: v => String(v) })}<p class="note">Artist size is measured in ${src}.</p></div>`;
-  h += `<div class="card"><h3>Your most underground artists</h3><div class="chips">${sorted.slice(0, 10).map(x => artistChip(x.a, fmtNum(x.fans))).join("")}</div>
-    <h3 style="margin-top:16px">Your biggest artists</h3><div class="chips">${sorted.slice(-6).reverse().map(x => artistChip(x.a, fmtNum(x.fans))).join("")}</div></div></div>`;
-  return h;
-}
-
-let listView = "top";
-function viewLists() {
-  const r = S.range;
-  let h = `<div class="seg" style="margin-bottom:12px"><button data-l="top" class="${listView === "top" ? "on" : ""}">Top tracks</button><button data-l="artists" class="${listView === "artists" ? "on" : ""}">Top artists</button><button data-l="recent" class="${listView === "recent" ? "on" : ""}">Last 50 plays</button></div><div class="card">`;
-  const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago"; };
-  if (listView === "top") h += `<ol class="tracks">${(S.top[r] || []).map((t, i) => trackRow(i + 1, t, esc(primaryGenre(t.artists[0].id)))).join("")}</ol>`;
-  else if (listView === "recent") h += `<ol class="tracks">${S.recent.map((p, i) => trackRow(i + 1, p.track, ago(p.played_at))).join("")}</ol>`;
-  else h += `<ol class="tracks">${(S.artists[r] || []).map((a, i) => `<li><span class="n">${i + 1}</span><img src="${esc(a.images?.at(-1)?.url || "")}" alt="" style="border-radius:50%"><div style="min-width:0"><div class="t"><a href="${esc(a.external_urls?.spotify || "#")}" target="_blank">${esc(a.name)}</a></div><div class="a">${esc(artistTags(a.id).genres.join(", ") || "no genre tags yet")}</div></div><span class="r">${artistFans(a.id) != null ? fmtNum(artistFans(a.id)) + " fans" : ""}</span></li>`).join("")}</ol>`;
-  return h + `</div>`;
-}
-
-const VIEWS = { overview: viewOverview, map: viewMap, shift: viewShift, era: viewEra, habits: viewHabits, niche: viewNiche, lists: viewLists };
-function render() {
-  $("rangeRow").hidden = ["shift", "habits"].includes(S.view);
-  try { $("view").innerHTML = VIEWS[S.view](); }
-  catch (e) { console.error(e); $("view").innerHTML = `<p class="err">Something went wrong drawing this view: ${esc(e.message)}</p>`; }
-  bindTips($("view"));
-  $("view").querySelectorAll("[data-l]").forEach(b => b.onclick = () => { listView = b.dataset.l; render(); });
 }
 
 // ---------------- Wiring ----------------
 $("loginBtn").onclick = login;
 $("logout").onclick = logout;
-$("settingsBtn").onclick = () => { $("settings").hidden = false; $("lfmKey").value = store.getItem("lastfm_key") || ""; };
-$("closeSettings").onclick = () => $("settings").hidden = true;
-$("saveSettings").onclick = () => { const v = $("lfmKey").value.trim(); v ? store.setItem("lastfm_key", v) : store.removeItem("lastfm_key"); location.reload(); };
-$("clearCache").onclick = () => { ["mb_tags", "dz_fans", "lf_info"].forEach(k => store.removeItem(k)); location.reload(); };
-$("tabs").onclick = e => { const b = e.target.closest(".tab"); if (!b) return; document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === b)); S.view = b.dataset.view; tipEl().hidden = true; render(); };
-$("range").onclick = e => { const b = e.target.closest("button"); if (!b) return; document.querySelectorAll("#range button").forEach(x => x.classList.toggle("on", x === b)); S.range = b.dataset.r; render(); };
-window.addEventListener("resize", () => { if (S.view === "map") render(); });
+$("range").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  document.querySelectorAll("#range button").forEach(x => x.classList.toggle("on", x === b));
+  S.range = b.dataset.r; S.focus = null; posCache = new Map(); draw();
+};
+let resizeT;
+addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => S.top[S.range] && draw(), 250); });
 
 (async function start() {
   try { await handleRedirect(); } catch (e) { $("loginErr").textContent = e.message; }
   const loggedIn = !!store.getItem("refresh_token");
   $("login").hidden = loggedIn;
-  $("app").hidden = $("logout").hidden = $("settingsBtn").hidden = !loggedIn;
+  $("stage").hidden = $("controls").hidden = !loggedIn;
   if (!loggedIn) return;
-  try { const me = await sp("/me"); $("who").textContent = me.display_name; } catch {}
   try { await loadAll(); }
-  catch (e) { progress(null); $("view").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  catch (e) { progress(null); $("sub").textContent = e.message; }
 })();
+}

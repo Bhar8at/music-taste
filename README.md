@@ -1,28 +1,15 @@
-# My Music Taste
+# Genre Map
 
-A local dashboard of your Spotify listening: genres, moods, a genre map, taste shift, era, loyalty vs variety, a listening clock, liked-but-forgotten songs, and mainstream vs niche.
+Your Spotify top songs drawn as a living, draggable graph: each song links to its genres, and genres pull their songs together. Paper look, physics like Obsidian's graph view.
 
-## Running it
+Live at https://bhar8at.github.io/music-taste/ (or run locally with `start.command` at http://127.0.0.1:8888/).
 
-1. Double-click `start.command`. (The first time, macOS may block it: right-click it, choose **Open**, then **Open** again.)
-2. Your browser opens http://127.0.0.1:8888/. Click **Log in with Spotify**.
-3. To stop, close the Terminal window.
+## How it works
 
-Use `127.0.0.1`, not `localhost`: Spotify only accepts the IP form for local redirect URIs.
+- **Spotify**: your top 99 songs for 4 weeks, 6 months or 1 year. Spotify no longer gives out genres, so:
+- **MusicBrainz**: genre tags for each artist, about one lookup a second. The first visit on a device takes a few minutes; after that it's cached in the browser.
+- Song bubbles are bigger the higher they sit in your top list (Spotify ranks by plays but doesn't share counts).
 
-## Where the data comes from
+## Using it
 
-- **Spotify**: top tracks and artists (up to 99 each, for 4 weeks / 6 months / a year), your last 50 plays, and your Liked Songs. Spotify no longer shares genres, popularity or play counts with personal apps.
-- **MusicBrainz**: genre tags for each artist (free, no key). Limited to about one lookup per second, so the first run takes several minutes; results are cached in the browser.
-- **Deezer**: fan counts per artist, used for "mainstream vs niche".
-- **Last.fm** (optional): paste a free API key in Settings for mood tags, better genre coverage and listener counts.
-- **Listening clock**: Spotify only shares your last 50 plays, so the page saves them each time you open it and the clock fills up over time.
-
-## Files
-
-- `index.html`, `style.css`, `app.js`: the page.
-- `start.command`: starts a tiny local web server on port 8888.
-
-## Spotify app setup (already done)
-
-The app "My Music Taste" (Personal tier) is on your Spotify developer dashboard, with redirect URI `http://127.0.0.1:8888/`. Its Client ID is in `app.js`.
+Drag nodes, scroll or pinch to zoom (song titles appear when zoomed in), hover to highlight connections, tap a genre to see its songs, tap the background to reset.
