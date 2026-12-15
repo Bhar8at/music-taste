@@ -138,35 +138,57 @@ async function loadAll() {
   progress(null);
 }
 
+// ---------------- Graph settings (like Obsidian's graph view) ----------------
+const DEFAULTS = { search: "", orphans: true, textFade: 1.8, nodeSize: 1, linkWidth: 1, center: 0.05, repel: 6, linkForce: 0.6, linkDist: 40 };
+const CFG = Object.assign({}, DEFAULTS, jget("graph_cfg", {}));
+CFG.search = "";
+const saveCfg = () => { const { search, ...rest } = CFG; jset("graph_cfg", rest); };
+
+// Song titles without "- 2009 Remaster", "(feat. …)" and the like, so labels stay short.
+function shortTitle(name) {
+  let s = name.replace(/\s*[-–]\s*(\d{4}\s+)?(remaster(ed)?|live|mono|stereo|single version|radio edit|edit|version)\b.*$/i, "")
+              .replace(/\s*[([](feat\.?|ft\.?|with)\s[^)\]]*[)\]]/i, "").trim();
+  return s.length > 26 ? s.slice(0, 25).trim() + "…" : s;
+}
+
 // ---------------- Graph ----------------
-let sim, posCache = new Map();
+let sim, posCache = new Map(), V = null;
 
 function buildGraph(range) {
   const tracks = S.top[range] || [];
   const n = tracks.length || 1;
   const count = {}, weight = {};
-  const songs = tracks.map((t, i) => {
+  let songs = tracks.map((t, i) => {
     const g = genresOf(t.artists[0].id);
     const w = (n - i) / n;
     g.forEach(x => { count[x] = (count[x] || 0) + 1; weight[x] = (weight[x] || 0) + w; });
-    return { id: "s:" + t.id, type: "song", t, rank: i + 1, w, genres: g };
+    return { id: "s:" + t.id, type: "song", t, label: shortTitle(t.name), rank: i + 1, w, genres: g };
   });
-  // Keep genres shared by at least 2 songs (max 30) as hubs so the graph stays readable.
+  // Genres shared by at least 2 songs (max 30) become hubs so the graph stays readable.
   const hubs = Object.keys(count).filter(g => count[g] >= 2).sort((a, b) => weight[b] - weight[a]).slice(0, 30);
   const hubSet = new Set(hubs);
   const colour = {}; hubs.slice(0, INKS.length).forEach((g, i) => colour[g] = INKS[i]);
-  const genreNodes = hubs.map(g => ({ id: "g:" + g, type: "genre", name: g, count: count[g], weight: weight[g] }));
+  songs.forEach(s => { s.genres = s.genres.filter(g => hubSet.has(g)); s.colour = colour[s.genres[0]] || PENCIL; });
+  if (!CFG.orphans) songs = songs.filter(s => s.genres.length);
+  let genreNodes = hubs.map(g => ({ id: "g:" + g, type: "genre", name: g, label: g, count: count[g], weight: weight[g] }));
+  // Search filter: keep matching songs/genres plus whatever they connect to.
+  const q = CFG.search.trim().toLowerCase();
+  if (q) {
+    const hitG = new Set(hubs.filter(g => g.includes(q)));
+    songs = songs.filter(s => s.t.name.toLowerCase().includes(q) || s.t.artists.some(a => a.name.toLowerCase().includes(q)) || s.genres.some(g => hitG.has(g)));
+    const keepG = new Set([...hitG, ...songs.flatMap(s => s.genres)]);
+    genreNodes = genreNodes.filter(g => keepG.has(g.name));
+  }
   const links = [];
-  songs.forEach(s => {
-    s.genres = s.genres.filter(g => hubSet.has(g));
-    s.colour = colour[s.genres[0]] || PENCIL;
-    s.genres.forEach((g, j) => links.push({ source: s.id, target: "g:" + g, strength: j === 0 ? 0.7 : 0.3 }));
-  });
+  songs.forEach(s => s.genres.forEach((g, j) => links.push({ source: s.id, target: "g:" + g, strength: j === 0 ? 1 : 0.45 })));
   const nodes = [...genreNodes, ...songs];
   nodes.forEach(d => { const p = posCache.get(d.id); if (p) { d.x = p.x; d.y = p.y; } });
   const totalW = Object.values(weight).reduce((a, b) => a + b, 0) || 1;
   return { nodes, links, hubs, weight, totalW, colour };
 }
+
+const baseR = d => d.type === "genre" ? 5 + 2.4 * Math.sqrt(d.count) : 3.5 + 5 * d.w;
+const rOf = d => baseR(d) * CFG.nodeSize;
 
 function draw() {
   const svg = d3.select("#graph");
@@ -174,66 +196,142 @@ function draw() {
   if (sim) { sim.nodes().forEach(d => posCache.set(d.id, { x: d.x, y: d.y })); sim.stop(); }
   const G = buildGraph(S.range);
   S.graph = G;
+  const prevT = V ? V.transform : d3.zoomIdentity;
   svg.selectAll("*").remove();
-  const root = svg.append("g");
-  const rOf = d => d.type === "genre" ? 5 + 2.4 * Math.sqrt(d.count) : 3.5 + 5 * d.w;
+  const root = svg.append("g").attr("transform", prevT);
 
   const link = root.append("g").selectAll("line").data(G.links).join("line").attr("class", "link");
   const node = root.append("g").selectAll("g").data(G.nodes, d => d.id).join("g").attr("class", d => "node " + d.type);
-  node.append("circle").attr("r", rOf).attr("fill", d => d.type === "song" ? d.colour : null);
-  node.filter(d => d.type === "genre").append("text")
-    .attr("dy", d => -rOf(d) - 5).attr("text-anchor", "middle")
-    .style("font-size", d => Math.min(20, 12 + d.count * 0.6) + "px").text(d => d.name);
-  const songLabels = node.filter(d => d.type === "song").append("text")
-    .attr("x", d => rOf(d) + 4).attr("dy", "0.35em").text(d => d.t.name).style("opacity", 0);
+  const circles = node.append("circle").attr("fill", d => d.type === "song" ? d.colour : null);
+  const labels = node.append("text").attr("dy", "0.35em").text(d => d.label);
+  const gLabels = labels.filter(d => d.type === "genre").style("font-size", d => Math.min(20, 12 + d.count * 0.6) + "px");
+  const sLabels = labels.filter(d => d.type === "song");
 
-  // Who is connected to whom, for hover highlighting.
   const nb = new Map(G.nodes.map(d => [d.id, new Set([d.id])]));
   G.links.forEach(l => { nb.get(l.source).add(l.target); nb.get(l.target).add(l.source); });
 
-  // Obsidian-like physics: repelling nodes, springy links, gentle pull to the centre.
   sim = d3.forceSimulation(G.nodes)
-    .force("link", d3.forceLink(G.links).id(d => d.id).distance(l => 30 + rOf(l.target)).strength(l => l.strength))
-    .force("charge", d3.forceManyBody().strength(d => d.type === "genre" ? -150 : -40).distanceMax(500))
-    .force("collide", d3.forceCollide(d => rOf(d) + 2))
-    .force("x", d3.forceX(W / 2).strength(0.045))
-    .force("y", d3.forceY(H / 2).strength(0.06))
+    .force("link", d3.forceLink(G.links).id(d => d.id))
+    .force("charge", d3.forceManyBody().distanceMax(600))
+    .force("collide", d3.forceCollide())
+    .force("x", d3.forceX(W / 2)).force("y", d3.forceY(H / 2))
+    .force("ring", null)
     .alphaDecay(0.02).velocityDecay(0.35)
-    .alpha(posCache.size ? 0.5 : 1)
-    .on("tick", () => {
-      link.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
-      node.attr("transform", d => `translate(${d.x},${d.y})`);
-    });
+    .alpha(posCache.size ? 0.5 : 1);
 
-  // Zoom & pan; song titles fade in as you zoom.
-  let k = 1;
-  const zoom = d3.zoom().scaleExtent([0.25, 5]).on("zoom", e => {
-    root.attr("transform", e.transform); k = e.transform.k;
-    songLabels.style("opacity", d => labelOpacity(d));
+  V = { svg, root, node, link, circles, labels, gLabels, sLabels, nb, G, transform: prevT, k: prevT.k, tick: 0, W, H };
+
+  sim.on("tick", () => {
+    link.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+    node.attr("transform", d => `translate(${d.x},${d.y})`);
+    if (++V.tick % 6 === 0) placeLabels();
+  }).on("end", placeLabels);
+
+  applyDisplay();
+  applyForces(false);
+
+  const zoom = d3.zoom().scaleExtent([0.2, 6]).on("zoom", e => {
+    root.attr("transform", e.transform); V.transform = e.transform; V.k = e.transform.k; placeLabels();
   });
   svg.call(zoom).on("dblclick.zoom", null);
-  const labelOpacity = d => (S.hot && S.hot.has(d.id)) ? 1 : k > 1.8 ? Math.min(1, (k - 1.8) * 2) : 0;
+  V.zoom = zoom;
 
-  // Drag: pin while dragging, let go and it springs back into the web.
   node.call(d3.drag()
     .on("start", (e, d) => { if (!e.active) sim.alphaTarget(0.25).restart(); d.fx = d.x; d.fy = d.y; })
     .on("drag", (e, d) => { d.fx = e.x; d.fy = e.y; })
     .on("end", (e, d) => { if (!e.active) sim.alphaTarget(0); d.fx = null; d.fy = null; }));
 
-  function highlight(id) {
-    S.hot = id ? nb.get(id) : null;
-    node.classed("dim", d => S.hot && !S.hot.has(d.id)).classed("hot", d => S.hot && d.id === id);
-    link.classed("dim", l => S.hot && !(l.source.id === id || l.target.id === id))
-        .classed("hot", l => S.hot && (l.source.id === id || l.target.id === id));
-    songLabels.style("opacity", d => labelOpacity(d));
-  }
   node.on("pointerenter", (e, d) => { if (!S.focus) highlight(d.id); })
       .on("pointerleave", () => { if (!S.focus) highlight(null); })
-      .on("click", (e, d) => { e.stopPropagation(); S.focus = d.id; highlight(d.id); showCard(d); });
-  svg.on("click", () => { S.focus = null; highlight(null); showCard(null); });
+      .on("click", (e, d) => { e.stopPropagation(); setFocus(d.id); });
+  svg.on("click", () => setFocus(null));
 
-  if (S.focus && nb.has(S.focus)) { highlight(S.focus); showCard(G.nodes.find(d => d.id === S.focus)); }
-  else { S.focus = null; showCard(null); }
+  if (S.focus && nb.has(S.focus)) setFocus(S.focus, true); else { S.focus = null; showCard(null); }
+}
+
+function applyDisplay() {
+  if (!V) return;
+  V.circles.attr("r", rOf);
+  V.gLabels.attr("y", d => -rOf(d) - 9).attr("dy", 0).attr("text-anchor", "middle");
+  V.link.style("stroke-width", CFG.linkWidth);
+  placeLabels();
+}
+
+function applyForces(kick = true) {
+  if (!sim) return;
+  sim.force("link").distance(l => CFG.linkDist + rOf(l.target)).strength(l => CFG.linkForce * l.strength);
+  sim.force("charge").strength(d => -CFG.repel * (d.type === "genre" ? 25 : 7));
+  sim.force("collide").radius(d => rOf(d) + 2);
+  sim.force("x").strength(CFG.center); sim.force("y").strength(CFG.center * 1.3);
+  if (kick) sim.alpha(Math.max(sim.alpha(), 0.35)).restart();
+}
+
+// Focus: fan the neighbours out in a ring around the focused node so their labels have room.
+function setFocus(id, keepCamera) {
+  if (!V) return;
+  S.focus = id;
+  highlight(id);
+  const d = id ? V.G.nodes.find(n => n.id === id) : null;
+  showCard(d);
+  if (d) {
+    const ring = V.nb.get(id);
+    const n = ring.size - 1;
+    const R = Math.max(90, n * 11) * Math.max(1, CFG.nodeSize * 0.8);
+    sim.force("ring", d3.forceRadial(R, d.x, d.y).strength(n2 => ring.has(n2.id) && n2.id !== id ? 0.6 : 0));
+    // Loosen the focused node's own links so the ring can open up.
+    sim.force("link").strength(l => (l.source.id === id || l.target.id === id) ? 0.03 : CFG.linkForce * l.strength);
+    // Keep the ring centred on the focused node as it moves.
+    const f = sim.force("ring");
+    sim.on("tick.ring", () => f.x(d.x).y(d.y));
+    if (!keepCamera) {
+      const t = V.transform, k = Math.max(t.k, 1.1);
+      V.svg.transition().duration(600).call(V.zoom.transform, d3.zoomIdentity.translate(V.W / 2 - d.x * k, V.H / 2 - d.y * k).scale(k));
+    }
+  } else {
+    sim.force("ring", null); sim.on("tick.ring", null);
+    applyForces(false);
+  }
+  sim.alpha(Math.max(sim.alpha(), 0.4)).restart();
+}
+
+function highlight(id) {
+  if (!V) return;
+  S.hot = id ? V.nb.get(id) : null;
+  V.node.classed("dim", d => S.hot && !S.hot.has(d.id)).classed("hot", d => !!S.hot && d.id === id);
+  V.link.classed("dim", l => S.hot && !(l.source.id === id || l.target.id === id))
+        .classed("hot", l => !!S.hot && (l.source.id === id || l.target.id === id));
+  placeLabels();
+}
+
+// Decide which labels show and where: radial around a focused node, then hide any that overlap
+// a more important label (genres first, then songs by rank).
+function placeLabels() {
+  if (!V) return;
+  const focusNode = S.focus ? V.G.nodes.find(n => n.id === S.focus) : null;
+  V.sLabels.each(function (d) {
+    const el = d3.select(this), r = rOf(d) + 5;
+    if (focusNode && S.hot.has(d.id) && d.id !== focusNode.id) {
+      const right = d.x >= focusNode.x;
+      el.attr("x", right ? r : -r).attr("text-anchor", right ? "start" : "end");
+    } else el.attr("x", r).attr("text-anchor", "start");
+  });
+  const want = d => d.type === "genre" ? true : (S.hot ? S.hot.has(d.id) : V.k >= CFG.textFade);
+  const items = [];
+  V.labels.each(function (d) {
+    const show = want(d) && (!S.hot || S.hot.has(d.id) || d.type === "genre");
+    this.style.display = show ? "" : "none";
+    if (show) items.push({ el: this, d, pri: d.id === S.focus ? -1e6 : d.type === "genre" ? -d.count * 1000 + (S.hot && S.hot.has(d.id) ? -1e5 : 0) : d.rank });
+  });
+  items.sort((a, b) => a.pri - b.pri);
+  const placed = [];
+  for (const it of items) {
+    if (S.hot && !S.hot.has(it.d.id)) continue; // faded labels never block highlighted ones
+    const b = it.el.getBoundingClientRect();
+    if (!b.width) continue;
+    const pad = 2;
+    const hit = placed.some(p => b.left < p.right + pad && b.right > p.left - pad && b.top < p.bottom + pad && b.bottom > p.top - pad);
+    if (hit && it.d.id !== S.focus) it.el.style.display = "none"; else placed.push(b);
+  }
 }
 
 function showCard(d) {
@@ -247,20 +345,46 @@ function showCard(d) {
       : `<h2>Finding genres…</h2><p class="meta">Songs are linking up to their genres as they're found.</p>`;
   } else if (d.type === "genre") {
     const songs = G.nodes.filter(s => s.type === "song" && s.genres.includes(d.name)).sort((a, b) => a.rank - b.rank);
-    card.innerHTML = `<h2>${esc(d.name)}</h2><p class="meta">${songs.length} of your top songs · ${Math.round(d.weight / G.totalW * 100)}% of your listening</p><ol>${songs.slice(0, 8).map(s => `<li><a href="${esc(s.t.external_urls.spotify)}" target="_blank" rel="noopener">${esc(s.t.name)}</a> · ${esc(s.t.artists[0].name)}</li>`).join("")}</ol>`;
+    card.innerHTML = `<h2>${esc(d.name)}</h2><p class="meta">${songs.length} of your top songs · ${Math.round(d.weight / G.totalW * 100)}% of your listening</p><ol>${songs.slice(0, 8).map(s => `<li><a href="${esc(s.t.external_urls.spotify)}" target="_blank" rel="noopener">${esc(s.label)}</a> · ${esc(s.t.artists[0].name)}</li>`).join("")}</ol>${songs.length > 8 ? `<p class="meta">+${songs.length - 8} more</p>` : ""}`;
   } else {
     const t = d.t;
     card.innerHTML = `<h2>${esc(t.name)}</h2><p class="meta">${esc(t.artists.map(a => a.name).join(", "))} · #${d.rank} in your top songs</p><p class="meta">${d.genres.length ? "Genres: " + esc(d.genres.join(", ")) : "No genre tags found for this artist."}</p><a href="${esc(t.external_urls.spotify)}" target="_blank" rel="noopener">Open in Spotify</a>`;
   }
 }
 
+// ---------------- Settings panel ----------------
+const SLIDERS = [
+  ["Display", [["textFade", "Text fade threshold", 0.5, 4, 0.1], ["nodeSize", "Node size", 0.4, 3, 0.1], ["linkWidth", "Link thickness", 0.2, 4, 0.1]]],
+  ["Forces", [["center", "Center force", 0, 0.3, 0.005], ["repel", "Repel force", 0, 20, 0.5], ["linkForce", "Link force", 0, 1, 0.05], ["linkDist", "Link distance", 5, 200, 1]]],
+];
+function buildSettings() {
+  const p = $("panel");
+  p.innerHTML = `<details open><summary>Filters</summary>
+      <input type="search" id="q" placeholder="Search songs, artists, genres" autocomplete="off">
+      <label class="tog"><input type="checkbox" id="orph"> Show orphans <span class="muted">(songs with no shared genre)</span></label></details>` +
+    SLIDERS.map(([sec, rows]) => `<details${sec === "Forces" ? " open" : ""}><summary>${sec}</summary>${rows.map(([k, label, min, max, step]) =>
+      `<label class="sl"><span>${label}</span><input type="range" id="c_${k}" min="${min}" max="${max}" step="${step}"></label>`).join("")}</details>`).join("") +
+    `<button class="link" id="resetCfg">Restore defaults</button>`;
+  const sync = () => { $("orph").checked = CFG.orphans; SLIDERS.forEach(([, rows]) => rows.forEach(([k]) => $("c_" + k).value = CFG[k])); };
+  sync();
+  SLIDERS.forEach(([sec, rows]) => rows.forEach(([k]) => $("c_" + k).addEventListener("input", e => {
+    CFG[k] = Number(e.target.value); saveCfg();
+    if (sec === "Forces" || k === "nodeSize") applyForces();
+    applyDisplay();
+  })));
+  $("orph").onchange = e => { CFG.orphans = e.target.checked; saveCfg(); draw(); };
+  let qt; $("q").oninput = e => { clearTimeout(qt); qt = setTimeout(() => { CFG.search = e.target.value; S.focus = null; draw(); }, 200); };
+  $("resetCfg").onclick = () => { Object.assign(CFG, DEFAULTS); saveCfg(); sync(); $("q").value = ""; draw(); };
+}
+
 // ---------------- Wiring ----------------
 $("loginBtn").onclick = login;
 $("logout").onclick = logout;
+$("gear").onclick = () => { const p = $("panel"); p.hidden = !p.hidden; $("gear").setAttribute("aria-expanded", String(!p.hidden)); };
 $("range").onclick = e => {
   const b = e.target.closest("button"); if (!b) return;
   document.querySelectorAll("#range button").forEach(x => x.classList.toggle("on", x === b));
-  S.range = b.dataset.r; S.focus = null; posCache = new Map(); draw();
+  S.range = b.dataset.r; S.focus = null; posCache = new Map(); V = null; draw();
 };
 let resizeT;
 addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => S.top[S.range] && draw(), 250); });
@@ -271,6 +395,7 @@ addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout((
   $("login").hidden = loggedIn;
   $("stage").hidden = $("controls").hidden = !loggedIn;
   if (!loggedIn) return;
+  buildSettings();
   try { await loadAll(); }
   catch (e) { progress(null); $("sub").textContent = e.message; }
 })();
