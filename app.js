@@ -415,6 +415,40 @@ function buildSettings() {
   $("resetCfg").onclick = () => { Object.assign(CFG, DEFAULTS); saveCfg(); sync(); $("q").value = ""; draw(); };
 }
 
+// ---------------- Jump-to search (above the card) ----------------
+function jumpMatches(q) {
+  q = q.trim().toLowerCase();
+  if (!q || !S.graph) return [];
+  const score = (text) => { const t = text.toLowerCase(); return t === q ? 0 : t.startsWith(q) ? 1 : t.includes(" " + q) ? 2 : t.includes(q) ? 3 : 9; };
+  const out = [];
+  for (const d of S.graph.nodes) {
+    if (d.type === "genre") { const sc = score(d.name); if (sc < 9) out.push({ d, sc, title: d.name, sub: `${d.count} songs`, kind: "genre" }); }
+    else {
+      const sc = Math.min(score(d.label), score(d.t.name), score(d.t.artists[0].name) + 0.5);
+      if (sc < 9) out.push({ d, sc: sc + 0.2, title: d.label, sub: d.t.artists[0].name, kind: "song" });
+    }
+  }
+  return out.sort((a, b) => a.sc - b.sc || (a.d.rank || 0) - (b.d.rank || 0)).slice(0, 7);
+}
+function setupJump() {
+  const input = $("jump"), list = $("sugg");
+  let items = [], sel = 0;
+  const render = () => {
+    list.hidden = !items.length;
+    list.innerHTML = items.map((m, i) => `<li role="option" data-i="${i}" class="${i === sel ? "on" : ""}" aria-selected="${i === sel}"><span>${esc(m.title)}${m.sub ? ` <span class="sub">· ${esc(m.sub)}</span>` : ""}</span><span class="kind">${m.kind}</span></li>`).join("");
+  };
+  const go = m => { if (!m) return; setFocus(m.d.id); input.value = m.title; items = []; render(); input.blur(); };
+  input.addEventListener("input", () => { items = jumpMatches(input.value); sel = 0; render(); });
+  input.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown" && items.length) { sel = (sel + 1) % items.length; render(); e.preventDefault(); }
+    else if (e.key === "ArrowUp" && items.length) { sel = (sel - 1 + items.length) % items.length; render(); e.preventDefault(); }
+    else if (e.key === "Enter") { e.preventDefault(); go(items[sel] || jumpMatches(input.value)[0]); }
+    else if (e.key === "Escape") { items = []; render(); }
+  });
+  list.addEventListener("pointerdown", e => { const li = e.target.closest("li"); if (li) { e.preventDefault(); go(items[+li.dataset.i]); } });
+  input.addEventListener("blur", () => setTimeout(() => { items = []; render(); }, 150));
+}
+
 // ---------------- Wiring ----------------
 $("loginBtn").onclick = login;
 $("logout").onclick = logout;
@@ -434,6 +468,7 @@ addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout((
   $("stage").hidden = $("controls").hidden = !loggedIn;
   if (!loggedIn) return;
   buildSettings();
+  setupJump();
   try { await loadAll(); }
   catch (e) { progress(null); $("sub").textContent = e.message; }
 })();

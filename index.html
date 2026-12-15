@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <header>
@@ -37,11 +37,17 @@
   <svg id="graph" aria-label="Force-directed graph of your top songs linked to their genres"></svg>
   <button class="gear" id="gear" aria-expanded="false" aria-controls="panel" title="Graph settings">⚙ Settings</button>
   <aside id="panel" hidden></aside>
-  <aside id="card" hidden></aside>
+  <div id="right">
+    <div class="jump">
+      <input id="jump" type="search" placeholder="Find a genre or song…" autocomplete="off" aria-label="Find a genre or song" aria-controls="sugg" aria-autocomplete="list">
+      <ul id="sugg" role="listbox" hidden></ul>
+    </div>
+    <aside id="card" hidden></aside>
+  </div>
   <p class="hint">Drag to move nodes · scroll or pinch to zoom · tap a genre to focus it</p>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>
