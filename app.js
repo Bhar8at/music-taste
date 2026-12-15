@@ -643,7 +643,8 @@ $("range").onclick = e => {
 let resizeT;
 addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => S.top[S.range] && draw(), 250); });
 
-// Open Spotify links in the app (spotify: URIs). If the app doesn't take over within ~1.5s, fall back to the web player.
+// Open Spotify links straight in the Spotify app (spotify: URIs) instead of the website.
+// Cmd/Ctrl-click still opens the web page.
 function appUri(href) {
   const m = href.match(/open\.spotify\.com\/(track|album|artist|playlist)\/([A-Za-z0-9]+)/);
   if (m) return `spotify:${m[1]}:${m[2]}`;
@@ -656,16 +657,8 @@ document.addEventListener("click", ev => {
   const uri = appUri(a.href);
   if (!uri) return;
   ev.preventDefault();
-  let left = false;
-  const away = () => { left = true; };
-  addEventListener("blur", away, { once: true });
-  document.addEventListener("visibilitychange", away, { once: true });
   location.href = uri;
-  setTimeout(() => {
-    removeEventListener("blur", away); document.removeEventListener("visibilitychange", away);
-    if (!left && document.visibilityState === "visible" && document.hasFocus()) window.open(a.href, "_blank", "noopener");
-  }, 1500);
-});
+}, true);
 
 (async function start() {
   try { await handleRedirect(); } catch (e) { $("loginErr").textContent = e.message; }
